@@ -1,0 +1,32 @@
+name: Bug report
+description: Something in Cura Caddy did not work
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Cura Caddy version
+      description: Shown in Marketplace > Manage and in plugin.json
+      placeholder: "0.2.2"
+    validations: {required: true}
+  - type: input
+    id: cura
+    attributes:
+      label: Cura version and system
+      placeholder: "Cura 5.13.0, Linux Mint 22 / Windows 11 / macOS"
+    validations: {required: true}
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Mode
+      options: ["Resize", "Sketch", "Push/Pull", "Edge", "Plane", "Section view in Preview", "STEP file", "Installing"]
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations: {required: true}
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: "Paste lines mentioning Cura Caddy or CuraCaddy from cura.log (Help > Show Configuration Folder), and anything from stderr.log."
+      render: text

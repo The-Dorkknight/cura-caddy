@@ -1,0 +1,16 @@
+name: build
+on:
+  push: {branches: [main]}
+  pull_request:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install numpy manifold3d==4.0.0 cascadio==0.1.1 pytest
+      - run: python -m pytest tests -q
+      - run: python tools/build_package.py --out dist
+      - uses: actions/upload-artifact@v4
+        with: {name: CuraCaddy.curapackage, path: dist/CuraCaddy.curapackage}

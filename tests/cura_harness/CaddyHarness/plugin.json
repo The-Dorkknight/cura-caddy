@@ -1,0 +1,2 @@
+{"name": "Cura Caddy test harness", "author": "Matthew Armstrong", "version": "0.1.0",
+ "description": "Development only. Drives Cura when CC_HARNESS_OUT is set.", "api": 8, "supported_sdk_versions": ["8.0.0"]}

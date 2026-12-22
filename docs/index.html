@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cura Caddy - a CAD mode for Cura</title>
+<meta property="og:title" content="Cura Caddy"><meta property="og:image" content="https://The-Dorkknight.github.io/cura-caddy/images/social-preview.jpg"><meta name="twitter:card" content="summary_large_image">
+<meta name="description" content="Resize one wall, sketch, push and pull, chamfer and fillet inside UltiMaker Cura. Source-available, non-commercial. Work in progress.">
+<style>
+:root{--bg:#fff;--fg:#1b1b1f;--card:#eef4ff;--acc:#1f6feb;--acc2:#ff8c1a}
+@media(prefers-color-scheme:dark){:root{--bg:#16161a;--fg:#ececf1;--card:#26232a}}
+*{box-sizing:border-box}body{margin:0;font:16px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--fg)}
+.wip{background:var(--acc2);color:#222;text-align:center;padding:6px 10px;font-weight:600}
+header img{width:100%;max-width:900px;margin:0 auto 16px}header{padding:16px 16px 28px;text-align:center}h1{margin:0;font-size:clamp(28px,7vw,48px);color:var(--acc)}
+figure{margin:0}main{max-width:1100px;margin:0 auto;padding:0 16px 40px}img{max-width:100%;height:auto;border-radius:10px;display:block;margin:10px auto}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px}
+.card{background:var(--card);border-radius:12px;padding:14px}.card b{color:var(--acc)}
+a{color:var(--acc)}.btn{display:inline-block;background:var(--acc);color:#fff;padding:10px 18px;border-radius:99px;text-decoration:none;font-weight:600;margin:4px}
+footer{text-align:center;font-size:13px;padding:20px;opacity:.8}code{background:var(--card);padding:1px 5px;border-radius:4px}
+</style></head><body>
+<div class="wip">Work in progress: tested in real Cura 5.4, 5.8, 5.13 and 5.14 on Linux. Not printed yet, not tried on Windows or Mac.</div>
+<header><h1><img src="images/banner.webp" width="1200" height="854" alt="Cura Caddy"></h1><p>A CAD mode for Cura. Fix the part without leaving the slicer.</p>
+<a class="btn" id="rel" href="https://github.com/The-Dorkknight/cura-caddy/releases">Download</a>
+<a class="btn" id="pdf" href="CuraCaddy-manual.pdf">PDF manual</a></header>
+<main>
+<div class="cards"><figure class="card"><a href="images/resize.webp"><img src="images/resize.webp" alt="Drag one wall. Only that wall moves."></a><b>Drag one wall. Only that wall moves.</b></figure>
+<figure class="card"><a href="images/resize_stretch.webp"><img src="images/resize_stretch.webp" alt="Stretch: longer part, same holes."></a><b>Stretch: longer part, same holes.</b></figure>
+<figure class="card"><a href="images/sketch.webp"><img src="images/sketch.webp" alt="Sketch on a face, then cut or add."></a><b>Sketch on a face, then cut or add.</b></figure>
+<figure class="card"><a href="images/live_cut_volume.webp"><img src="images/live_cut_volume.webp" alt="Live volumes stay editable."></a><b>Live volumes stay editable.</b></figure>
+<figure class="card"><a href="images/plane_section.webp"><img src="images/plane_section.webp" alt="A part cut open through a hole"></a><b>Look inside with a plane.</b></figure>
+<figure class="card"><a href="images/preview_section.webp"><img src="images/preview_section.webp" alt="Sliced layers cut open, showing infill and support"></a><b>See what the support is doing.</b></figure>
+<figure class="card"><a href="images/plane_cut_halves.webp"><img src="images/plane_cut_halves.webp" alt="Two halves on the plate"></a><b>Cut a part in two.</b></figure>
+<figure class="card"><a href="images/pushpull.webp"><img src="images/pushpull.webp" alt="Push or pull a flat face."></a><b>Push or pull a flat face.</b></figure>
+<figure class="card"><a href="images/pushpull_hole.webp"><img src="images/pushpull_hole.webp" alt="Click a hole, type a diameter."></a><b>Click a hole, type a diameter.</b></figure>
+<figure class="card"><a href="images/edge.webp"><img src="images/edge.webp" alt="Chamfer or fillet a sharp edge."></a><b>Chamfer or fillet a sharp edge.</b></figure>
+<figure class="card"><a href="images/edge_loop_chamfer.webp"><img src="images/edge_loop_chamfer.webp" alt="Or the whole loop in one go."></a><b>Or the whole loop in one go.</b></figure>
+<figure class="card"><a href="images/sketch_new_body.webp"><img src="images/sketch_new_body.webp" alt="Draw a new body on the plate."></a><b>Draw a new body on the plate.</b></figure>
+<figure class="card"><a href="images/step_part.webp"><img src="images/step_part.webp" alt="Open STEP files."></a><b>Open STEP files.</b></figure></div>
+<h2>Install</h2><ol><li>Close Cura.</li><li>Double-click <code>Install-Linux.sh</code>, <code>Install-Windows.bat</code> or <code>Install-Mac.command</code>.</li><li>Press Install, start Cura, click a model, then the Cura Caddy button on the left.</li></ol>
+<h2>Not there yet</h2><ul><li>A real print</li><li>Windows and Mac testing</li><li>Fillets on scanned or organic shapes</li></ul>
+</main>
+<footer>Source-available &middot; Non-commercial (PolyForm Noncommercial 1.0.0). No warranty, no liability. &copy; Matthew Armstrong.<br><a id="repo" href="https://github.com/The-Dorkknight/cura-caddy">GitHub</a></footer>
+<script>
+try{var h=location.hostname,p=location.pathname.split("/")[1]||"cura-caddy",o=h.endsWith(".github.io")?h.split(".")[0]:"The-Dorkknight";
+var base="https://github.com/"+o+"/"+p;document.getElementById("repo").href=base;document.getElementById("rel").href=base+"/releases";}catch(e){}
+</script></body></html>

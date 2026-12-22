@@ -1,0 +1,10 @@
+* text=auto
+*.sh text eol=lf
+*.command text eol=lf
+*.bat text eol=crlf
+*.py text eol=lf
+*.so binary
+*.pyd binary
+*.dll binary
+*.step -text
+*.png binary

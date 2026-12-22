@@ -1,0 +1,9 @@
+{
+    "name": "Cura Caddy",
+    "author": "Matthew Armstrong",
+    "version": "0.2.2",
+    "description": "A CAD mode for Cura: resize from one face, sketch, push/pull, chamfer and fillet, cut and look inside with a plane, and open STEP files. Work in progress.",
+    "api": 8,
+    "supported_sdk_versions": ["8.0.0"],
+    "i18n-catalog": "cura"
+}

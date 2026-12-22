@@ -1,0 +1,5 @@
+# The plug-in needs nothing extra: Cura ships numpy, manifold3d is in vendor/,
+# and cascadio is fetched on request. These are for running the tests.
+numpy>=1.26
+manifold3d==4.0.0
+pytest>=7
