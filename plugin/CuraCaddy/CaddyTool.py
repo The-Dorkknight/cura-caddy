@@ -7,6 +7,8 @@ Cura's scene is Y-up. The panel speaks like Cura does: X left-right, Y front-bac
 """
 import copy
 import html
+import json
+import os
 import time
 
 import numpy
@@ -23,21 +25,29 @@ from UM.Message import Message
 from UM.Operations.AddSceneNodeOperation import AddSceneNodeOperation
 from UM.Operations.GroupedOperation import GroupedOperation
 from UM.Operations.RemoveSceneNodeOperation import RemoveSceneNodeOperation
+from UM.OutputDevice import OutputDeviceError
+from UM.Scene.Iterator.DepthFirstIterator import DepthFirstIterator
 from UM.Scene.Selection import Selection
 from UM.Tool import Tool
 
 from cura.CuraApplication import CuraApplication
 
 from . import CaddyScene as cs
-from . import geom, vendor_loader
+from . import cadnotes, geom, sharing, vendor_loader
 from .CaddyHandle import CaddyHandle
+from .CaddyWindow import CaddyWindow
 from .SectionView import LayerSection, SectionView
 
+HOVER_MAX = 150000       # triangles: above this, snapping shows once the button is down
 HEAVY = 300000            # triangles: above this, work in a background job
 LINES = 500000            # sliced lines: above this, the Preview section follows when you let go
 LIVE = 60000              # above this, a dragged wall moves when you let go; the size still shows
 AXES = (("x", 0, 1), ("y", 2, -1), ("z", 1, 1))   # panel axis, scene axis, direction
 UP = numpy.array([0.0, 1.0, 0.0])
+TURN_PREF = "cura_caddy/turn"
+NOTES_PREF = "cura_caddy/notes"
+GHOST_PREF = "cura_caddy/ghosts"
+MIME_3MF = "application/vnd.ms-package.3dmanufacturing-3dmodel+xml"
 
 
 def _fmt(v):
@@ -46,6 +56,14 @@ def _fmt(v):
 
 def _np(vector):
     return numpy.array([vector.x, vector.y, vector.z], dtype=numpy.float64)
+
+
+def _version():
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "plugin.json"), encoding="utf-8") as fh:
+            return json.load(fh)["version"]
+    except Exception:
+        return "?"
 
 
 class CaddyTool(Tool):
@@ -76,19 +94,206 @@ class CaddyTool(Tool):
         self._plane = None        # {"node", "axis", "base", "normal", "sign", "pos", "span", "a", "b", "flip"}
         self._solid = None        # (key, topo, Manifold or None): the part with its live volumes
         self._shown = None        # what the section view was last built from
-        self._opts.update({"section": False, "keep": "both", "lay": False})
+        self._opts.update({"section": False, "keep": "both", "lay": False, "snap": True, "toCentre": None})
+        self._mark = None         # {"kind", "uv", "text", "lines"}: what the mouse has snapped to
+        self._hover = None        # the face under the mouse before anything is drawn, like _sk
+        self._pick_ref = False    # the next click chooses an edge or hole to measure from
         self._last_move = 0.0
         self._pending_move = None
         self._move_timer = QTimer()
         self._move_timer.setSingleShot(True)
         self._move_timer.setInterval(50)
         self._move_timer.timeout.connect(self._flushMove)
+        self._pending_hover = None
+        self._hover_timer = QTimer()
+        self._hover_timer.setSingleShot(True)
+        self._hover_timer.setInterval(60)
+        self._hover_timer.timeout.connect(self._flushHover)
+        self._view = None         # {"from": view to go back to, "n": what we turned to face}
+        self._turn = None         # a turn of the camera that is under way
+        self._turn_timer = QTimer()
+        self._turn_timer.setInterval(15)
+        self._turn_timer.timeout.connect(self._stepTurn)
+        self._clips = {}
+        self._app.getPreferences().addPreference(TURN_PREF, True)
+        self._app.getPreferences().addPreference(NOTES_PREF, True)
+        self._app.getPreferences().addPreference(GHOST_PREF, True)
+        self._lined = None        # what else a new sketch can line up with, for the part being drawn on
+        self._app.initializationFinished.connect(self._watchSaving)
+        self._handle.onTurned = lambda: QTimer.singleShot(0, self._onTurned)
+        self._panel = CaddyWindow(self, "Cura Caddy v%s-wip" % _version())
+        self.propertyChanged.connect(self._panel.refresh)
         self.setExposedProperties("State", "ToolHint")
         if vendor_loader.problem() is None:
             import manifold3d
             geom.set_manifold(manifold3d)
 
+    # ================================================================ CAD notes in 3MF files
+    def _watchSaving(self):
+        """All the time, not only while the tool is in use: a save must never lose the notes."""
+        self._app.getOutputDeviceManager().writeStarted.connect(self._onSave)
+
+    def _models(self):
+        for node in DepthFirstIterator(self._controller.getScene().getRoot()):
+            if node.getMeshData() is not None and node.callDecoration("isSliceable"):
+                yield node
+
+    def _onSave(self, *args):
+        keep = str(self._app.getPreferences().getValue(NOTES_PREF)) == "True"
+        for node in list(self._models()):
+            try:
+                cs.write_notes(node, _version(), keep)
+            except Exception:               # never in the way of saving the model
+                Logger.logException("w", "Cura Caddy: could not write the CAD notes of a model")
+
+    def _adopt(self):
+        for node in list(self._models()):
+            try:
+                cs.adopt(node)
+            except Exception:
+                Logger.logException("w", "Cura Caddy: could not read the CAD notes of a model")
+
+    def export3mf(self):
+        """One clean solid per part, with the cuts made real, for any slicer. The notes let Caddy take it apart again."""
+        node = self._selected()
+        if node is None:
+            self._fail("Click a model first.")
+            return
+        parent = node.getParent()
+        while parent is not None and parent.getParent() is not None and (
+                parent.getMeshData() is not None or parent.callDecoration("isGroup")):
+            node, parent = parent, parent.getParent()
+        name = os.path.splitext(node.getName() or "part")[0]
+        parts = [n for n in ([node] + list(node.getAllChildren())) if cs.printable(n)
+                 and (n is node or n.getParent().getMeshData() is None)]
+        keep = str(self._app.getPreferences().getValue(NOTES_PREF)) == "True"
+        try:
+            jobs = [self._shared(n, keep) for n in parts]
+        except geom.NotSolid:
+            self._fail("%s, so its cuts can't be made real for other slicers. Save it as a Cura project instead."
+                       % self._whyLive())
+            return
+        if not jobs:
+            self._fail("Nothing here can be exported.")
+            return
+        stack = self._app.getGlobalContainerStack()
+        plate = [0.0, 0.0] if stack is None or stack.getProperty("machine_center_is_zero", "value") else \
+            [float(stack.getProperty(k, "value")) / 2 for k in ("machine_width", "machine_depth")]
+        writer = sharing.SharedWriter(jobs, plate, name, "Cura Caddy " + _version())
+        device = self._app.getOutputDeviceManager().getOutputDevice("local_file")
+        try:
+            device.requestWrite([node], name, [MIME_3MF], sharing.Handler(writer), preferred_mimetypes=MIME_3MF)
+        except OutputDeviceError.UserCanceledError:
+            pass
+        except OutputDeviceError.WriteRequestFailedError as exc:
+            self._fail("Could not save it: %s" % exc)
+
+    def _shared(self, node, keep):
+        """Everything about a part that the export needs, taken now; the work is done while saving."""
+        part = cs.part_of(node) or cs.Part(None, (), "")
+        volumes = cs.live_volumes(node)
+        v, f = cs.world_mesh(node)
+        m = cs.matrix_of(node)
+        job = {"name": node.getName() or "Part", "V": v, "F": f, "volumes": [], "keep": keep, "source": part.source,
+               "cad": cadnotes.moved(part.cad, m), "log": [cadnotes.moved_entry(e, m) for e in part.log], "settings": {}}
+        if part.live is not None and not volumes:       # exported before and not changed since
+            try:
+                base, volumes_then, log = self._livePieces(node, part)
+                job.update({"V": base[0], "F": base[1], "log": log, "volumes": volumes_then, "cad":
+                            cadnotes.carried(job["cad"], v, f, *base) if part.cad is not None else None})
+            except (KeyError, TypeError, ValueError):
+                pass
+        if volumes:
+            self._topo(node).manifold()                 # NotSolid if the cuts can't be made real
+            for k in volumes:
+                kv, kf = cs.world_mesh(k)
+                job["volumes"].append({"name": k.getName(), "cut": cs.is_cut(k), "V": kv, "F": kf, "entry": self._fuseEntry(k)})
+        stack = node.callDecoration("getStack")
+        if stack is not None:
+            for key in sorted(stack.getTop().getAllKeys()):
+                job["settings"]["cura:" + key] = str(stack.getProperty(key, "value"))
+        return job
+
+    @staticmethod
+    def _livePieces(node, part):
+        """((V, F) of the part, its volumes, the edits before them), in the scene, from what an export kept."""
+        d = part.live
+        m = cs.matrix_of(node)
+        off = numpy.identity(4)
+        off[:3, 3] = d["off"]
+        m = m @ off
+        if numpy.linalg.det(m[:3, :3]) < 0:
+            raise ValueError("mirrored")
+
+        def mesh(e):
+            v, f = cadnotes.unpack_mesh(e)
+            return cs.apply(m, v), f
+        volumes = []
+        turn = m[:3, :3]
+        rigid = numpy.allclose(turn.T @ turn, numpy.identity(3), atol=1e-4)
+        for e in d["volumes"][:200]:
+            v, f = mesh(e)
+            entry = dict(e["entry"]) if isinstance(e.get("entry"), dict) and cs._entry_ok(e["entry"]) else {}
+            entry = cadnotes.moved_entry(entry, m) if rigid else {k: x for k, x in entry.items() if k != "frame"}
+            volumes.append({"name": str(e["name"]), "cut": bool(e["cut"]), "V": v, "F": f, "entry": entry})
+        own = cs.matrix_of(node)
+        log = [cadnotes.moved_entry(e, own) for e in part.log[:max(0, len(part.log) - len(volumes))]]
+        return mesh(d), volumes, log
+
+    def revive(self):
+        """Undo what an export did: the cuts are live volumes again."""
+        node = self._part()
+        part = cs.part_of(node) if node is not None else None
+        if part is None or part.live is None:
+            return
+        try:
+            (v, f), volumes, log = self._livePieces(node, part)
+        except Exception:
+            Logger.logException("w", "Cura Caddy: could not take an exported part apart")
+            self._fail("Those sketches can't be brought back.")
+            return
+        m = cs.matrix_of(node)
+        old = cs.NodeState.of(node)
+        vl, fl = cs.to_local(m, v, f)
+        c = (vl.min(axis=0) + vl.max(axis=0)) / 2
+        off = numpy.identity(4)
+        off[:3, 3] = -c
+        cad = cadnotes.carried(part.cad, *cs.local_mesh(old.mesh), vl, fl) if part.cad is not None else None
+        back = off @ numpy.linalg.inv(m)
+        state = cs.NodeState(cs.mesh_data_from_local(vl - c, fl, old.mesh.getFileName()),
+                             old.transform @ numpy.linalg.inv(off), old.params,
+                             cs.Part(cadnotes.moved(cad, off), tuple(cadnotes.moved_entry(e, back) for e in log), part.source))
+        cs.set_state(node, state)                       # volumes are placed against the part as it will be
+        ops = [cs.SetMeshOperation(node, old, state)]
+        for e in volumes:
+            params = {k: e["entry"][k] for k in ("frame", "shape", "r", "depth", "through", "op", "base", "w", "h", "x", "y")
+                      if k in e["entry"]}
+            if "frame" not in params or len(params) < 11:
+                params = {}
+            kid = cs.new_volume(e["name"], e["V"], e["F"], node, e["cut"], params)
+            if params:
+                params["matrix"] = (cs.matrix_of(node) @ numpy.array(kid.getLocalTransformation().getData())).tolist()
+            ops.append(AddSceneNodeOperation(kid, node))
+        cs.set_state(node, old)
+        self._push(ops)
+        self._note = "%d sketch%s can be edited again. Select a volume to edit it." % (len(volumes), "" if len(volumes) == 1 else "es")
+        self._changed()
+
+    @staticmethod
+    def _notesText(part):
+        if part is None:
+            return ""
+        out = []
+        if part.cad is not None and part.cad.faces:
+            out.append("%d CAD faces%s" % (len(part.cad.faces), " from " + part.source if part.source else ""))
+        if part.log:
+            out.append("%d edit%s" % (len(part.log), "" if len(part.log) == 1 else "s"))
+        return ", ".join(out)
+
     # ================================================================ state for the panel
+    def openPanel(self):
+        self._panel.show()
+
     def getToolHint(self):
         return self._tool_hint
 
@@ -119,6 +324,14 @@ class CaddyTool(Tool):
         st["add"] = bool(sk and sk["op"] == "join")
         for k in ("w", "h", "x", "y"):
             st[k] = round(float(sk[k]), 2) if sk else 0.0
+        st["snap"], st["toCentre"], st["pickRef"] = self._opts["snap"], self._toCentre(), self._pick_ref
+        dims = self._dims(sk) if sk else None
+        st["dims"] = dims is not None
+        st["names"] = geom.side_names(sk["frame"]) if dims else ["", "", "", ""]
+        st.update({"dim" + k: round(float(v[0]), 2) for k, v in (dims or {}).items()})
+        st["ref"] = sk["ref"]["kind"] if sk and sk["ref"] else ""
+        if sk:
+            st.update({k: round(float(v), 2) for k, v in self._refValues(sk).items()})
         pp = self._pp
         st["pick"] = pp is not None
         st["pickLabel"] = pp["region"].label if pp else ""
@@ -136,6 +349,21 @@ class CaddyTool(Tool):
         st["tiltA"], st["tiltB"] = (pl["a"], pl["b"]) if pl else (0.0, 0.0)
         st["sectionOn"] = pl is not None and self._opts["section"]
         st.update({k: self._opts[k] for k in ("section", "keep", "lay")})
+        prefs = self._app.getPreferences()
+        st["notes"] = str(prefs.getValue(NOTES_PREF)) == "True"
+        st["live"] = len((getattr(cs.part_of(part), "live", None) or {}).get("volumes", ())) if part is not None else 0
+        st["ghosts"] = str(prefs.getValue(GHOST_PREF)) == "True"
+        st["ghostCount"] = len(cadnotes.ghosts_of(cs.part_of(part).log)) if part is not None and cs.part_of(part) else 0
+        st["notesText"] = self._notesText(cs.part_of(part)) if part is not None else ""
+        st["turn"] = str(prefs.getValue(TURN_PREF)) == "True"
+        st["stepDetail"] = str(prefs.getValue("cura_caddy/step_quality"))
+        st["flat"] = sk is not None and self._handle.faceOn(sk["frame"].n)
+        m = self._mode
+        ready = {"sketch": st["sketch"] and (not st["editing"] or st["fuse"]), "pushpull": st["pick"], "edge": st["edge"],
+                 "plane": st["plane"] and not st["preview"]}.get(m, False)
+        st["apply"] = ("Cut here" if m == "plane" else "Apply") if ready else ""
+        st["canCancel"] = m == "sketch" and (st["sketchFace"] and not st["editing"] or st["newBody"]) \
+            or m == "pushpull" and st["pick"] or m == "edge" and st["edge"]
         st["hint"] = self._hint(st)
         return st
 
@@ -146,6 +374,8 @@ class CaddyTool(Tool):
                 return "Click a model to select it."
             return "Drag an arrow: only that wall moves. Or type a size."
         if m == "sketch":
+            if st["pickRef"]:
+                return "Click an edge or a hole to measure from."
             if st["editing"]:
                 return "Editing a volume: change the numbers or drag the depth arrow."
             if not st["sketchFace"]:
@@ -156,8 +386,10 @@ class CaddyTool(Tool):
             if st["shape"] == "poly" and not st["sketch"]:
                 return "Click points. Click the first point or press Enter to close."
             if not st["sketch"]:
-                return "Drag on the face to draw the shape."
-            return "Adjust, then press Apply (or Enter). Esc cancels."
+                return "Drag on the face to draw the shape. It snaps to edges and centres; Shift turns that off."
+            if st["flat"]:
+                return "Drag the shape to move it, or type distances and depth. 3D view shows the depth. Then Apply (or Enter)."
+            return "Drag the shape to move it, or type distances. Then press Apply (or Enter)."
         if m == "pushpull":
             if not st["pick"]:
                 return "Click a face, a hole or a round post." if st["hasNode"] else "Click a model to select it."
@@ -288,6 +520,11 @@ class CaddyTool(Tool):
             else:
                 self._move_timer.start()
             return True
+        if event.type == Event.MouseMoveEvent and self._mode == "sketch" and not self._busy:
+            self._pending_hover = (event.x, event.y)
+            if not self._hover_timer.isActive():
+                self._hover_timer.start()
+            return False
         if event.type == Event.MouseReleaseEvent and MouseEvent.LeftButton in event.buttons:
             start, self._press_at = self._press_at, None
             try:
@@ -315,11 +552,14 @@ class CaddyTool(Tool):
         self._app.getOutputDeviceManager().writeStarted.connect(self._onWrite)
         self._error = self._note = ""
         QTimer.singleShot(0, self._onSelection)
+        self._panel.showSoon()
 
     def _deactivate(self):
         if not self._active:
             return
         self._active = False
+        self._panel.hide()
+        self._turnBack()
         if self._drag is not None:
             self._abortDrag()
         Selection.selectionChanged.disconnect(self._onSelection)
@@ -331,8 +571,8 @@ class CaddyTool(Tool):
         self._onChildren()
         self._plane = self._solid = None
         self._opts["section"] = False
-        self._sk = self._pp = self._edge = None
-        self._new_body = False
+        self._sk = self._pp = self._edge = self._hover = self._mark = None
+        self._new_body = self._pick_ref = False
         self._tool_hint = ""
         self._cache.clear()
         self._handle.clearAll()
@@ -342,8 +582,10 @@ class CaddyTool(Tool):
     def _onSelection(self):
         if not self._active or self._own:
             return
+        self._adopt()
         self._error = self._note = ""
-        self._pp = self._edge = None
+        self._pp = self._edge = self._hover = self._mark = None
+        self._pick_ref = False
         part = self._part()
         if self._plane is not None and self._plane["node"] is not part:
             self._clearSection()
@@ -352,6 +594,7 @@ class CaddyTool(Tool):
             self._startPlane()
             self._opts["section"] = True
         if not self._new_body:
+            self._turnBack()
             self._sk = None
             if self._mode == "sketch":
                 self._loadVolume()
@@ -360,7 +603,7 @@ class CaddyTool(Tool):
     def _onStack(self):
         if not self._active or self._own:
             return
-        self._pp = self._edge = None
+        self._pp = self._edge = self._hover = self._mark = None
         if self._sk is not None and (self._sk["editing"] is not None or self._sk["part"] is not None):
             self._sk = None
             if self._mode == "sketch":
@@ -386,10 +629,103 @@ class CaddyTool(Tool):
     def _picked(self, x, y):
         if self._selection_pass is None:
             return None
+        self._panel.giveBack()          # the panel's window must not be the one Cura reads from
         got = self._selection_pass.getIdAtPosition(x, y)
         return int(got) if got is not None and int(got) in self._widgets else None
 
+    # ================================================================ looking straight at the sketch
+    def _look(self):
+        """(position, what it turns about, zoom) of the camera."""
+        cam = self._controller.getScene().getActiveCamera()
+        return _np(cam.getWorldPosition()), _np(self._controller.getTool("CameraTool").getOrigin()), cam.getZoomFactor()
+
+    def _turnTo(self, sk, at=None):
+        """Turn the view square on to the drawing plane, with the whole face in sight."""
+        fr, f = sk["frame"], sk["features"]
+        cam = self._controller.getScene().getActiveCamera()
+        if f.has_face:
+            middle, half = (f.lo + f.hi) / 2, (f.hi - f.lo) / 2
+        else:
+            middle = fr.to2d(at)[0] if at is not None else numpy.array((sk["x"], sk["y"]))
+            half = numpy.maximum(numpy.array((sk["w"], sk["h"])), 50.0)
+        pos, _origin, zoom = now = self._look()
+        target = fr.to3d(middle)[0]
+        p = numpy.array(cam.getProjectionMatrix().getData(), dtype=float)
+        room, shift = self._freeSpace(cam)
+        if cam.isPerspective():
+            p = p / abs(p[3, 2]) if abs(p[3, 2]) > 1e-9 else p      # Cura keeps this matrix doubled
+            far = max(half[0] * p[0, 0] / room, half[1] * p[1, 1], 15.0) * 1.35
+            aside = shift * far / p[0, 0]
+        else:
+            far = max(float(numpy.linalg.norm(pos - target)), 200.0)
+            wide, high = cam.getViewportWidth(), cam.getViewportHeight()
+            zoom = max(max(half[0] / wide / room, half[1] / high) * 1.35 - 0.5, -0.49)
+            aside = shift * wide * (0.5 + zoom)
+        target = target - fr.x * aside              # beside the panel, not under it
+        # a hair off square from above or below: otherwise Cura can't tell which way is up
+        tilt = -fr.y * 0.0005 * numpy.sign(fr.n @ UP) if abs(fr.n @ UP) > 0.9 else 0.0
+        if self._view is None:
+            self._view = {"from": now, "n": fr.n}
+        else:
+            self._view["n"] = fr.n
+        self._startTurn((target + (fr.n + tilt) * far, target, zoom))
+
+    def _freeSpace(self, cam):
+        """(share of the view's width the panel leaves free, where its middle is from -1 to 1)."""
+        win, main = self._panel.window(), self._app.getMainWindow()
+        wide = float(cam.getViewportWidth())
+        if win is None or main is None or not win.isVisible():
+            return 1.0, 0.0
+        a, b = win.x() - main.x(), win.x() - main.x() + win.width()
+        if b < 0 or a > wide or win.y() > main.y() + main.height() or win.y() + win.height() < main.y():
+            return 1.0, 0.0
+        low, high = (max(b, 0.0), wide) if a + b < wide else (0.0, min(a, wide))
+        if high - low < 0.3 * wide:
+            return 1.0, 0.0
+        return (high - low) / wide, (high + low) / wide - 1.0
+
+    def _turnBack(self):
+        """To the view from before, unless the user has turned it since."""
+        view, self._view = self._view, None
+        if view is not None and (self._turn is not None or self._handle.faceOn(view["n"])):
+            self._startTurn(view["from"])
+
+    def _startTurn(self, to):
+        self._turn = {"a": self._look(), "b": to, "t0": time.monotonic()}
+        self._turn_timer.start()
+
+    def _stepTurn(self):
+        turn = self._turn
+        if turn is None:
+            self._turn_timer.stop()
+            return
+        t = min((time.monotonic() - turn["t0"]) / 0.25, 1.0)
+        t = t * t * (3 - 2 * t)
+        (pa, oa, za), (pb, ob, zb) = turn["a"], turn["b"]
+        ra, rb = numpy.linalg.norm(pa - oa), numpy.linalg.norm(pb - ob)
+        way = (pa - oa) / ra * (1 - t) + (pb - ob) / rb * t
+        if numpy.linalg.norm(way) < 1e-3:           # from the exact opposite side
+            t, way = 1.0, (pb - ob) / rb
+        origin = oa * (1 - t) + ob * t
+        pos = origin + way / numpy.linalg.norm(way) * (ra * (1 - t) + rb * t)
+        cam = self._controller.getScene().getActiveCamera()
+        self._controller.getTool("CameraTool").setOrigin(Vector(*origin))
+        cam.setZoomFactor(za * (1 - t) + zb * t)
+        cam.setPosition(Vector(*pos))
+        cam.lookAt(Vector(*origin))
+        if t >= 1.0:
+            self._turn = None
+            self._turn_timer.stop()
+            if self._active:
+                self._changed()
+
+    def _onTurned(self):
+        if self._active and self._turn is None and self._sk is not None:
+            self._changed()
+
     def _press(self, x, y):
+        if self._turn is not None:
+            return True
         widget = self._picked(x, y)
         w = CaddyHandle.ExtraWidgets
         self._error = ""
@@ -407,6 +743,15 @@ class CaddyTool(Tool):
             return self._sketchPress(x, y)
         return widget is not None
 
+    def _flushHover(self):
+        at, self._pending_hover = self._pending_hover, None
+        if at is None or not self._active or self._drag is not None or self._mode != "sketch" or self._inPreview():
+            return
+        try:
+            self._moveHover(*at)
+        except Exception:
+            Logger.logException("w", "Cura Caddy: hover failed")
+
     def _flushMove(self):
         self._move_timer.stop()
         if self._pending_move is None or self._drag is None:
@@ -415,7 +760,7 @@ class CaddyTool(Tool):
         self._pending_move = None
         self._last_move = time.monotonic()
         try:
-            {"resize": self._moveResize, "draw": self._moveDraw, "depth": self._moveDepth,
+            {"resize": self._moveResize, "draw": self._moveDraw, "depth": self._moveDepth, "move": self._moveShape,
              "pushpull": self._movePushPull, "plane": self._movePlane}[self._drag["type"]](x, y)
         except geom.GeomError as exc:
             self._error = exc.args[0]
@@ -424,6 +769,7 @@ class CaddyTool(Tool):
     def _finishDrag(self):
         drag, self._drag = self._drag, None
         self._tool_hint = ""
+        self._mark = None
         if drag["type"] == "resize":
             try:
                 if drag["result"] is not None:
@@ -432,7 +778,8 @@ class CaddyTool(Tool):
                 self.operationStopped.emit(self)
         elif drag["type"] == "draw":
             self._endDraw(drag)
-        elif drag["type"] == "depth" and self._sk and self._sk["editing"] is not None:
+        elif (drag["type"] == "depth" or drag["type"] == "move" and drag["moved"]) \
+                and self._sk and self._sk["editing"] is not None:
             self._updateVolume()
         self._changed()
 
@@ -443,7 +790,10 @@ class CaddyTool(Tool):
             for kid, _v, _f, state in drag["kids"]:
                 cs.set_state(kid, state)
             self.operationStopped.emit(self)
+        elif drag["type"] == "move" and self._sk is not None:
+            self._sk["x"], self._sk["y"] = drag["at"]
         self._tool_hint = ""
+        self._mark = None
 
     # ================================================================ resize
     def _resizeData(self, node):
@@ -493,6 +843,7 @@ class CaddyTool(Tool):
                     z = lo[a] + (z - lo[a]) * length / old[a] if sd > 0 else hi[a] - (hi[a] - z) * length / old[a]
                 out[:, a] = z + shift
             return out
+        data["move"] = move
         return v, [move(k[1]) for k in data["kids"]]
 
     def _startResize(self, x, y, axis, side):
@@ -567,7 +918,26 @@ class CaddyTool(Tool):
         params = data["old"].params
         if params is not None:
             params = {}                      # the sketch no longer describes this shape
-        ops = [cs.SetMeshOperation(node, data["old"], cs.NodeState(mesh, local, params))]
+        was = data["old"].part or cs.Part(None, (), "")
+        size = [round(float(k), 3) for k in numpy.ptp(v, axis=0)[[0, 2, 1]]]
+        inv = numpy.linalg.inv(cs.matrix_of(node.getParent()) @ local)
+
+        def follow(entry):
+            """A fused sketch goes with the walls it made."""
+            if "frame" not in entry:
+                return entry
+            try:
+                e = cadnotes.moved_entry(entry, data["matrix"])
+                loop = geom.Frame(*(numpy.array(k) for k in e["frame"])).to3d(self._outline(e).pts)
+                e = cadnotes.resized_entry(e, loop, lambda p: data["move"](p) + numpy.array(move))
+                return cadnotes.moved_entry(e, inv)
+            except (KeyError, TypeError, ValueError, geom.GeomError, numpy.linalg.LinAlgError):
+                return {k: x for k, x in entry.items() if k != "frame"}
+        was = was._replace(log=tuple(follow(e) for e in was.log))
+        part = cs.Part(cadnotes.reshaped(was.cad, *cs.local_mesh(data["old"].mesh), *cs.local_mesh(mesh)),
+                       was.log + ({"do": "resize", "followed": True, "size": size, "text": "Resized to %s x %s x %s mm" % tuple(map(_fmt, size))},),
+                       was.source)
+        ops = [cs.SetMeshOperation(node, data["old"], cs.NodeState(mesh, local, params, part))]
         parent_matrix = cs.matrix_of(node.getParent())
         new_world = parent_matrix @ local
         for (kid, kv0, kf, state), kv in zip(data["kids"], kids):
@@ -602,30 +972,200 @@ class CaddyTool(Tool):
     def _plateFrame(self):
         return geom.Frame((0, 0, 0), (1, 0, 0), (0, 0, -1), (0, 1, 0))
 
-    def _newSketch(self, frame, part, region=None):
-        specials = [numpy.zeros(2)]
-        corner = numpy.zeros(2)
+    def _alongside(self, part):
+        """Things on or in a part, other than the face itself, that a sketch can be lined up with.
+
+        [(closed outline in the scene, normal, kind)]: fused sketches, and volumes that aren't fused yet."""
+        notes = cs.part_of(part)
+        show = str(self._app.getPreferences().getValue(GHOST_PREF)) == "True"
+        kids = cs.live_volumes(part)
+        m = cs.matrix_of(part)
+        key = (id(part), notes, show, m.tobytes(), tuple((id(k), id(k.getMeshData()), cs.matrix_of(k).tobytes()) for k in kids))
+        if self._lined is not None and self._lined[0] == key:
+            return self._lined[1]
+        out = []
+        for k in kids:
+            got = self._volumeFrame(k)
+            if got is not None:
+                out.append((got[0].to3d(self._outline(got[1]).pts), got[0].n, k))
+        for e in cadnotes.ghosts_of(notes.log)[:60] if notes is not None and show else ():
+            try:
+                fr = geom.Frame(*(numpy.array(k, float) for k in cadnotes.moved_frame(e["frame"], m)))
+                size = numpy.linalg.norm(fr.x)
+                if abs(size - 1) < 1e-3 and abs(numpy.linalg.norm(fr.y) - 1) < 1e-3:        # not scaled by another tool
+                    out.append((fr.to3d(self._outline(e).pts), fr.n, None))
+            except (KeyError, TypeError, ValueError, geom.GeomError):
+                continue
+        self._lined = (key, out)
+        return out
+
+    def _newSketch(self, frame, part, region=None, skip=None):
         if region is not None:
-            uv = frame.to2d(region.verts)
-            corner = uv.min(axis=0)
-            hi = uv.max(axis=0)
-            specials += [numpy.array((a, b)) for a in (corner[0], 0.0, hi[0]) for b in (corner[1], 0.0, hi[1])]
-        return {"frame": frame, "part": part, "region": region, "corner": corner, "specials": specials,
+            features = geom.features_of(region, frame)
+        else:
+            features = geom.Features(middle="middle of the plate" if part is None else "middle of the sketch")
+        if part is not None:
+            for loop, n, kid in self._alongside(part):
+                if abs(n @ frame.n) > 0.9999 and (kid is None or kid is not skip):
+                    features.add_outline(frame.to2d(loop), "centre of the volume" if kid is not None else "centre of the fused sketch")
+            topo = self._topo(part)
+            if len(topo.F) <= HOVER_MAX:                # a hole from the other side, a post further up
+                for axis, r in self._rounds(topo, frame.n):
+                    features.add_centre(frame.to2d(axis)[0], r, "centre of a round part")
+        return {"frame": frame, "part": part, "region": region, "features": features, "ref": None,
                 "w": 0.0, "h": 0.0, "x": 0.0, "y": 0.0, "points": [], "base": None, "valid": False,
                 "editing": None, "op": "cut" if part is not None else "join"}
 
-    def _uv(self, sk, point):
-        uv = sk["frame"].to2d(point)[0]
+    @staticmethod
+    def _rounds(topo, n):
+        known = topo.__dict__.setdefault("rounds", [])
+        for m, got in known:
+            if abs(m @ n) > 0.99999:
+                return got
+        got = geom.round_parts(topo, n)
+        known.append((n, got))
+        return got
+
+    # ---------------------------------------------------------------- snapping
+    def _snapOn(self):
+        return self._opts["snap"] and not self._free()
+
+    def _grid(self, f, axis, value):
+        """To the nearest whole mm from the left/bottom of the face (0.1 mm with Shift)."""
         s = self._step()
-        snapped = sk["corner"] + numpy.round((uv - sk["corner"]) / s) * s
-        if not self._free():
-            near = min(sk["specials"], key=lambda p: numpy.linalg.norm(p - uv))
-            if numpy.linalg.norm(near - uv) < 1.2:
-                snapped = near
-        return snapped
+        return f.lo[axis] + round((value - f.lo[axis]) / s) * s
+
+    def _uv(self, sk, point):
+        """A mouse point on the drawing plane, snapped. Leaves what it snapped to in self._mark."""
+        uv, f, u = sk["frame"].to2d(point)[0], sk["features"], self._handle.unitSize()
+        self._mark = None
+        if self._snapOn():
+            spots = [(numpy.linalg.norm(uv - c) - 0.5 * u, "centre", c, name) for c, _r, name in f.centres]
+            for a, b, _o in f.edges:
+                spots.append((numpy.linalg.norm(uv - a), "corner", a, "corner"))
+                spots.append((numpy.linalg.norm(uv - (a + b) / 2), "middle", (a + b) / 2, "middle of the edge"))
+            spots += [(numpy.linalg.norm(uv - p), "corner", p, "sketch point") for p in sk["points"][1:]]
+            best = min(spots, key=lambda s: s[0])
+            if best[0] < 3.0 * u:
+                self._mark = {"kind": best[1], "uv": best[2], "text": best[3], "lines": []}
+                return best[2].copy()
+        out = numpy.array([self._grid(f, 0, uv[0]), self._grid(f, 1, uv[1])])
+        if not self._snapOn():
+            return out
+        lines, text = [], []
+        for axis in (0, 1):
+            g = [(abs(uv[axis] - c), c, o, "edge") for c, o in f.guides(axis)]
+            g += [(abs(uv[axis] - c[axis]), c[axis], c[1 - axis], "in line with the " + name) for c, _r, name in f.centres]
+            if g:
+                d, c, other, name = min(g, key=lambda t: t[0])
+                if d < 1.6 * u:
+                    out[axis] = c
+                    lines.append((axis, c, other))
+                    text.append(name)
+        if not lines:
+            near = f.nearest_edge(uv)
+            if near is not None and near[0] < 1.6 * u:      # a sloping edge
+                out, text = near[3], ["edge"]
+        if text:
+            self._mark = {"kind": "edge", "uv": out, "text": text[0], "lines":
+                          [[self._across(axis, c, o), self._across(axis, c, out[1 - axis])] for axis, c, o in lines]}
+        return out
+
+    @staticmethod
+    def _across(axis, c, other):
+        return numpy.array((c, other)) if axis == 0 else numpy.array((other, c))
+
+    def _faceAt(self, x, y):
+        """(frame, region, point) of the flat face under the mouse; None off the part; GeomError if it isn't flat."""
+        topo = self._topo(self._selected())
+        hit = self._hit(topo, x, y)
+        region = geom.region_at(topo, hit[0]) if hit is not None else None
+        if region is not None and region.kind == "plane":
+            return geom.frame_for(region, up_hint=(0, 0, -1) if abs(region.normal @ UP) > 0.7 else UP), region, hit[1]
+        # over a hole: carry on with the face the hole is in, so its centre can be used
+        around = []
+        for known in (self._sk, self._hover):
+            if known is not None and known["region"] is not None and known["region"].topo is topo:
+                around.append((known["frame"], known["region"]))
+        if region is not None and region.kind == "cylinder" and region.concave:
+            opp = topo.opp[(region.tris[:, None] * 3 + numpy.arange(3)).reshape(-1)]
+            for tri in numpy.unique(opp[opp >= 0] // 3):
+                if abs(topo.N[tri] @ region.axis) > 0.999 and not any(tri in r.tris for _f, r in around):
+                    r = geom.region_at(topo, tri)
+                    if r.kind == "plane":
+                        around.append((geom.frame_for(r, up_hint=(0, 0, -1) if abs(r.normal @ UP) > 0.7 else UP), r))
+        ray = self._ray(x, y)[1]
+        for frame, r in around:
+            p = self._planeHit(x, y, frame)
+            if p is not None and ray @ frame.n < 0 and geom.features_of(r, frame).in_opening(frame.to2d(p)[0]):
+                return frame, r, p
+        if region is not None:
+            raise geom.GeomError("Sketch needs a flat face. Use Push/Pull for holes and posts.")
+        return None
+
+    def _overPart(self):
+        node = self._selected()
+        return not self._new_body and node is not None and node.getMeshData() is not None \
+            and node.callDecoration("getCaddyParams") is None
+
+    def _moveHover(self, x, y):
+        """No button down: show what a click would snap to."""
+        sk = self._sk
+        old, self._mark = self._mark, None
+        try:
+            if self._pick_ref and sk is not None:
+                p = self._planeHit(x, y, sk["frame"])
+                got = self._refAt(sk, p) if p is not None else None
+                if got is not None:
+                    self._mark = {"kind": "centre" if got["kind"] == "centre" else "edge", "text": got["name"],
+                                  "uv": got["p"] if got["kind"] == "centre" else (got["a"] + got["b"]) / 2,
+                                  "lines": [] if got["kind"] == "centre" else [[got["a"], got["b"]]]}
+            elif sk is not None and (sk["valid"] or sk["editing"] is not None):
+                pass
+            elif sk is not None and sk["points"]:
+                p = self._planeHit(x, y, sk["frame"])
+                if p is not None:
+                    self._uv(sk, p)
+            elif self._overPart() and len(self._topo(self._selected()).F) <= HOVER_MAX:
+                got = self._faceAt(x, y)
+                if got is None:
+                    self._hover = None
+                else:
+                    frame, region, p = got
+                    h = self._hover
+                    if h is None or h["region"].topo is not region.topo or h["region"].tris[0] != region.tris[0]:
+                        self._hover = h = self._newSketch(frame, self._selected(), region)
+                    self._uv(h, p)
+        except geom.GeomError:
+            self._hover = None
+        self._tool_hint = self._mark["text"] if self._mark else ""
+        same = (old is None) == (self._mark is None) and (old is None or numpy.allclose(old["uv"], self._mark["uv"]))
+        if not same:
+            self._changed()
+
+    def _inShape(self, sk, x, y):
+        p = self._planeHit(x, y, sk["frame"])
+        if p is None or self._ray(x, y)[1] @ sk["frame"].n >= 0:
+            return None
+        uv = sk["frame"].to2d(p)[0]
+        return uv if geom.inside2d(self._polygon(sk).pts, uv) else None
 
     def _sketchPress(self, x, y):
         sk = self._sk
+        self._mark = None
+        if self._pick_ref and sk is not None:
+            p = self._planeHit(x, y, sk["frame"])
+            got = self._refAt(sk, p) if p is not None else None
+            if got is None:
+                raise geom.GeomError("No edge or hole there. Click closer to one.")
+            sk["ref"], self._pick_ref = got, False
+            self._changed()
+            return True
+        if sk is not None and sk["valid"]:
+            uv = self._inShape(sk, x, y)
+            if uv is not None:                      # drag the shape itself to move it
+                self._drag = {"type": "move", "from": uv, "at": numpy.array((sk["x"], sk["y"])), "moved": False}
+                return True
         if sk is not None and sk["editing"] is not None:
             return self._picked(x, y) is not None
         if sk is not None and self._opts["shape"] == "poly" and sk["points"] and not sk["valid"]:
@@ -636,15 +1176,10 @@ class CaddyTool(Tool):
         frame = region = part = None
         node = self._selected()
         if not self._new_body and node is not None and node.getMeshData() is not None:
-            topo = self._topo(node)
-            hit = self._hit(topo, x, y)
-            if hit is not None:
-                region = geom.region_at(topo, hit[0])
-                if region.kind != "plane":
-                    self._fail("Sketch needs a flat face. Use Push/Pull for holes and posts.")
-                    return True
-                frame = geom.frame_for(region, up_hint=(0, 0, -1) if abs(region.normal @ UP) > 0.7 else UP)
-                part, point = node, hit[1]
+            got = self._faceAt(x, y)
+            if got is not None:
+                frame, region, point = got
+                part = node
         if frame is None:
             if sk is not None:                      # carry on in the same drawing plane
                 point = self._planeHit(x, y, sk["frame"])
@@ -663,8 +1198,15 @@ class CaddyTool(Tool):
         new = self._newSketch(frame, part, region)
         if same:
             new["op"] = sk["op"]
-        self._sk = new
+            if numpy.allclose(sk["frame"].o, frame.o) and numpy.allclose(sk["frame"].x, frame.x):
+                new["ref"] = sk["ref"]
+        self._sk, self._hover = new, None
         self._error = ""
+        if not same and str(self._app.getPreferences().getValue(TURN_PREF)) == "True" \
+                and not self._handle.faceOn(frame.n):
+            self._turnTo(new, point)                # this click only chose the face; draw on it next
+            self._changed()
+            return True
         if self._opts["shape"] == "poly":
             self._polyPoint(point)
         else:
@@ -677,17 +1219,168 @@ class CaddyTool(Tool):
         p = self._planeHit(x, y, sk["frame"])
         if p is None:
             return
-        c = self._uv(sk, p)
-        d = c - a
         if self._opts["shape"] in ("circle", "hex"):
-            size = self._snap(2 * float(numpy.linalg.norm(d)))
+            d = float(numpy.linalg.norm(sk["frame"].to2d(p)[0] - a))
+            size = self._snap(2 * d)
+            self._mark = None
+            if self._snapOn() and self._opts["shape"] == "circle":
+                size = self._snapRadius(sk, a, d, size)
             sk["x"], sk["y"], sk["w"], sk["h"] = a[0], a[1], size, size
         else:
+            c = self._uv(sk, p)
             sk["x"], sk["y"] = (a + c) / 2
-            sk["w"], sk["h"] = numpy.abs(d)
+            sk["w"], sk["h"] = numpy.abs(c - a)
         sk["valid"] = min(sk["w"], sk["h"]) >= 0.2
         self._tool_hint = "%s x %s mm" % (_fmt(sk["w"]), _fmt(sk["h"])) if self._opts["shape"] in ("rect", "slot") \
             else "\u00d8 %s mm" % _fmt(sk["w"])
+        if self._mark:
+            self._tool_hint += ", " + self._mark["text"]
+
+    def _snapRadius(self, sk, a, d, size):
+        """A circle being drawn: touch an edge, or match a hole it shares its centre with."""
+        f, u, best = sk["features"], self._handle.unitSize(), None
+        for p, q, _o in f.edges:
+            t = float((a - p) @ (q - p) / ((q - p) @ (q - p)))
+            foot = p + t * (q - p)
+            r = float(numpy.linalg.norm(foot - a))
+            if 0 <= t <= 1 and r > 0.1 and (best is None or abs(r - d) < abs(best[0] - d)):
+                best = (r, foot, "touches the edge", "edge")
+        for c, r, name in f.centres:
+            if r and numpy.linalg.norm(c - a) < 0.02 and (best is None or abs(r - d) < abs(best[0] - d)):
+                best = (r, a, "same size as the hole", "centre")
+        if best is None or abs(best[0] - d) > 1.6 * u:
+            return size
+        self._mark = {"kind": best[3], "uv": best[1], "text": best[2], "lines": []}
+        return 2 * best[0]
+
+    def _moveShape(self, x, y):
+        sk, d = self._sk, self._drag
+        p = self._planeHit(x, y, sk["frame"])
+        if p is None:
+            return
+        uv = sk["frame"].to2d(p)[0]
+        u = self._handle.unitSize()
+        if not d["moved"] and numpy.linalg.norm(uv - d["from"]) < 1.5 * u:
+            return
+        d["moved"] = True
+        at = d["at"] + uv - d["from"]
+        f = sk["features"]
+        pts = self._polygon(sk).pts - (sk["x"], sk["y"])
+        lo, hi = pts.min(axis=0), pts.max(axis=0)
+        new = numpy.array([self._grid(f, i, at[i] + lo[i]) - lo[i] for i in (0, 1)])
+        self._mark = None
+        if self._snapOn():
+            c, _r, name = min(f.centres, key=lambda c: numpy.linalg.norm(c[0] - at))
+            if numpy.linalg.norm(c - at) < 3.0 * u:
+                new = c.copy()
+                self._mark = {"kind": "centre", "uv": c, "text": name, "lines": []}
+            else:
+                lines, text = [], []
+                for i in (0, 1):
+                    g = [(abs(at[i] + e - c), c - e, c, o, "edge") for c, o in f.guides(i) for e in (lo[i], hi[i])]
+                    g += [(abs(at[i] - c[i]), c[i], c[i], c[1 - i], "in line with the " + n) for c, _r, n in f.centres]
+                    if g:
+                        best = min(g, key=lambda t: t[0])
+                        if best[0] < 1.6 * u:
+                            new[i] = best[1]
+                            lines.append((i, best[2], best[3]))
+                            text.append(best[4])
+                if lines:
+                    self._mark = {"kind": "edge", "uv": self._across(lines[0][0], lines[0][1], new[1 - lines[0][0]]),
+                                  "text": text[0], "lines": [[self._across(i, c, o), self._across(i, c, new[1 - i])]
+                                                             for i, c, o in lines]}
+        sk["x"], sk["y"] = new
+        self._tool_hint = self._mark["text"] if self._mark else "moving"
+
+    # ---------------------------------------------------------------- distances from edges
+    def _toCentre(self):
+        """Circles and hexagons are measured to their middle, other shapes to their side, unless told otherwise."""
+        t = self._opts["toCentre"]
+        return self._opts["shape"] in ("circle", "hex") if t is None else t
+
+    def _span(self, sk, direction):
+        """(near, far) of the shape along a 2D direction; both are its middle when measuring to the middle."""
+        d = numpy.asarray(direction, float)
+        if self._toCentre():
+            c = float(numpy.array((sk["x"], sk["y"])) @ d)
+            return c, c
+        along = self._polygon(sk).pts @ d
+        return float(along.min()), float(along.max())
+
+    def _dims(self, sk):
+        """{"Lo"/"Hi" + "X"/"Y": (distance, edge position)}, or None without a face to measure on."""
+        if not sk["valid"] or not sk["features"].has_face:
+            return None
+        out = {}
+        for i, (low, high) in enumerate(sk["features"].sides((sk["x"], sk["y"]))):
+            try:
+                a, b = self._span(sk, numpy.eye(2)[i])
+            except geom.GeomError:
+                return None
+            out["Lo" + "XY"[i]] = (a - low, low)
+            out["Hi" + "XY"[i]] = (high - b, high)
+        return out
+
+    def _refAt(self, sk, point):
+        """The edge or centre to measure from, near a clicked point."""
+        uv, f, u = sk["frame"].to2d(point)[0], sk["features"], self._handle.unitSize()
+        best = None
+        for c, r, name in f.centres:
+            d = float(numpy.linalg.norm(uv - c))
+            if r:
+                d = 0.5 * d if d < r else d - r             # anywhere in the hole, or on its rim
+            if d < 4.0 * u and (best is None or d < best[0]) or (r and numpy.linalg.norm(uv - c) < r):
+                best = (d, {"kind": "centre", "p": c, "name": name})
+        e = f.nearest_edge(uv)
+        if e is not None and e[0] < 4.0 * u and (best is None or e[0] < best[0]):
+            a, b = e[1], e[2]
+            n = numpy.array((a[1] - b[1], b[0] - a[0])) / numpy.linalg.norm(b - a)
+            if (numpy.array((sk["x"], sk["y"])) - a) @ n < 0:
+                n = -n
+            best = (e[0], {"kind": "edge", "a": a, "b": b, "n": n, "name": "edge"})
+        return best[1] if best else None
+
+    def _refValues(self, sk):
+        r = sk["ref"]
+        if r is None or not sk["valid"]:
+            return {}
+        if r["kind"] == "edge":
+            return {"refD": self._span(sk, r["n"])[0] - float(r["a"] @ r["n"])}
+        return {"refX": sk["x"] - r["p"][0], "refY": sk["y"] - r["p"][1]}
+
+    def _setDim(self, name, value):
+        """Typed distance: the shape moves, its size stays."""
+        sk = self._sk
+        dims = self._dims(sk)
+        if name in ("dimLoX", "dimHiX", "dimLoY", "dimHiY") and dims is not None:
+            shift = value - dims[name[3:]][0]
+            sk["xy"["XY".index(name[-1])]] += shift if name[3:5] == "Lo" else -shift
+        elif name in self._refValues(sk):
+            shift = value - self._refValues(sk)[name]
+            if name == "refD":
+                sk["x"] += shift * sk["ref"]["n"][0]
+                sk["y"] += shift * sk["ref"]["n"][1]
+            else:
+                sk[name[-1].lower()] += shift
+
+    def _dimLines(self, sk):
+        """Dimension lines and their numbers, in 2D: [(from, to, value, edge line or None)]."""
+        dims, c = self._dims(sk), numpy.array((sk["x"], sk["y"]))
+        out = []
+        for i in (0, 1) if dims and sk["ref"] is None else ():
+            low, high = dims["Lo" + "XY"[i]], dims["Hi" + "XY"[i]]
+            d, edge = low if abs(low[0]) <= abs(high[0]) + 1e-6 else high
+            end = edge + d if (d, edge) == low else edge - d
+            out.append((self._across(i, edge, c[1 - i]), self._across(i, end, c[1 - i]), d))
+        r = sk["ref"]
+        if r is not None and r["kind"] == "edge":
+            d = self._refValues(sk)["refD"]
+            foot = c - r["n"] * ((c - r["a"]) @ r["n"])
+            out.append((foot, foot + r["n"] * d, d))
+        elif r is not None:
+            corner = numpy.array((c[0], r["p"][1]))
+            out += [(r["p"], corner, c[0] - r["p"][0]), (corner, c, c[1] - r["p"][1])]
+        return [(a, b, d) for a, b, d in out if abs(d) > 0.005]
 
     def _endDraw(self, drag):
         if self._sk is not None and not self._sk["valid"]:
@@ -725,9 +1418,14 @@ class CaddyTool(Tool):
         self._changed()
 
     def _polygon(self, sk):
-        shape, w, h = self._opts["shape"], float(sk["w"]), float(sk["h"])
+        return self._outline(dict({k: sk[k] for k in ("w", "h", "x", "y", "base")}, shape=self._opts["shape"], r=self._opts["r"]))
+
+    @staticmethod
+    def _outline(p):
+        """The Polygon of a sketch from its numbers."""
+        shape, w, h = p["shape"], float(p["w"]), float(p["h"])
         if shape == "rect":
-            poly = geom.rect(w, h, self._opts["r"])
+            poly = geom.rect(w, h, float(p.get("r") or 0.0))
         elif shape == "slot":
             poly = geom.rect(w, h, min(w, h) / 2)
         elif shape == "circle":
@@ -735,11 +1433,11 @@ class CaddyTool(Tool):
         elif shape == "hex":
             poly = geom.ngon(6, w)
         else:
-            if sk["base"] is None:
+            if p.get("base") is None:
                 raise geom.GeomError("Close the outline first.")
-            pts, size = numpy.array(sk["base"][0]), numpy.array(sk["base"][1])
+            pts, size = numpy.array(p["base"][0]), numpy.array(p["base"][1])
             poly = geom.polygon(pts * (numpy.array((w, h)) / numpy.maximum(size, 1e-6)))
-        return poly.moved(float(sk["x"]), float(sk["y"]))
+        return poly.moved(float(p["x"]), float(p["y"]))
 
     def _sketchEdit(self, sk):
         topo = self._topo(sk["part"]) if sk["part"] is not None else None
@@ -753,22 +1451,34 @@ class CaddyTool(Tool):
                 "through": bool(self._opts["through"]), "op": sk["op"], "base": sk["base"],
                 "w": float(sk["w"]), "h": float(sk["h"]), "x": float(sk["x"]), "y": float(sk["y"])}
 
+    @staticmethod
+    def _volumeFrame(node):
+        """(frame, params) where a volume's sketch lies now; None if it has none or was scaled since."""
+        p = node.callDecoration("getCaddyParams")
+        if not p or "matrix" not in p:
+            return None
+        delta = cs.matrix_of(node) @ numpy.linalg.inv(numpy.array(p["matrix"]))
+        turn = delta[:3, :3]
+        if not numpy.allclose(turn.T @ turn, numpy.identity(3), atol=1e-4):
+            return None
+        o, x, y, n = (numpy.array(v) for v in p["frame"])
+        return geom.Frame(turn @ o + delta[:3, 3], turn @ x, turn @ y, turn @ n), p
+
     def _loadVolume(self):
         """A selected Cura Caddy volume can be edited again (if it was only moved or turned since)."""
         node = self._selected()
         p = node.callDecoration("getCaddyParams") if node is not None else None
         if not p or "matrix" not in p:
             return
-        delta = cs.matrix_of(node) @ numpy.linalg.inv(numpy.array(p["matrix"]))
-        turn = delta[:3, :3]
-        if not numpy.allclose(turn.T @ turn, numpy.identity(3), atol=1e-4):
+        got = self._volumeFrame(node)
+        if got is None:
             self._note = "This volume was scaled since it was drawn, so its sketch numbers are gone."
             return
-        o, x, y, n = (numpy.array(v) for v in p["frame"])
-        frame = geom.Frame(turn @ o + delta[:3, 3], turn @ x, turn @ y, turn @ n)
+        frame = got[0]
         parent = node.getParent()
         part = parent if parent is not None and parent.getMeshData() is not None else None
-        sk = self._newSketch(frame, part)
+        region = geom.region_on(self._topo(part), frame, (p["x"], p["y"])) if part is not None else None
+        sk = self._newSketch(frame, part, region, skip=node)
         sk.update({k: p[k] for k in ("w", "h", "x", "y", "base")})
         sk.update({"op": p["op"], "valid": True, "editing": node})
         self._opts.update({k: p[k] for k in ("shape", "r", "depth", "through")})
@@ -833,6 +1543,12 @@ class CaddyTool(Tool):
     def cancel(self):
         if self._drag is not None:
             self._abortDrag()
+        self._hover = self._mark = None
+        if self._pick_ref:                       # Esc only leaves the picking
+            self._pick_ref = False
+            self._changed()
+            return
+        self._turnBack()
         self._sk = self._pp = self._edge = None
         self._new_body = False
         self._error = self._note = ""
@@ -850,9 +1566,12 @@ class CaddyTool(Tool):
             return
         name = "Caddy %s" % ("body" if sk["part"] is None else ("cut" if sk["op"] == "cut" else "add"))
         part, params = sk["part"], self._params(sk)
+        names = geom.side_names(sk["frame"])
+        dims = dict(zip(names, (round(float(v[0]), 3) for v in (self._dims(sk) or {}).values())))
 
         def live(note=""):
             self._addVolume(name, edit, part, params)
+            self._turnBack()
             self._sk, self._new_body = None, False
             self._note = note or ("Added a new body." if part is None else
                                   "Live volume added. Select it to edit it." +
@@ -864,14 +1583,35 @@ class CaddyTool(Tool):
             return
 
         def done(result):
-            self._commit(part, result[0], result[1], topo)
+            self._commit(part, result[0], result[1], topo, what=[dict(params, do="sketch", text=edit.label, dims=dims)])
+            self._turnBack()
             self._sk = None
             self._note = "%s, fused." % edit.label
             self._changed()
         self._run(len(topo.F), lambda: edit.apply(topo), done,
                   lambda: live("%s, so this is a live volume instead." % self._whyLive()))
 
-    def _commit(self, node, v, f, topo, extra=()):
+    @staticmethod
+    def _noted(node, v, f, back, what, cad=None, turn=None):
+        """The part's notes after an edit. v, f: the new mesh in the scene; back: from there to its new coordinates."""
+        was = cs.part_of(node) or cs.Part(None, (), "")
+        m = cs.matrix_of(node)
+        try:
+            if cad is None and was.cad is not None:
+                cad = cadnotes.carried(cadnotes.moved(was.cad, m), *cs.world_mesh(node), v, f)
+            cad = cadnotes.moved(cad, back)
+        except Exception:                   # the notes are an extra: the edit itself still goes ahead
+            Logger.logException("w", "Cura Caddy: lost track of the CAD faces")
+            cad = None
+
+        before = [cadnotes.moved_entry(e, m) for e in was.log]
+        if turn is not None:                # cut in two: only what lies in this half, where the half went
+            before = [cadnotes.moved_entry(e, turn[0]) if "frame" not in e or turn[1](e) else
+                      {k: x for k, x in e.items() if k != "frame"} for e in before]
+        log = [cadnotes.moved_entry(e, back) for e in before + list(what)]
+        return cs.Part(cad, tuple(log[-200:]), was.source)
+
+    def _commit(self, node, v, f, topo, extra=(), what=(), cad=None, turn=None):
         """Give a part a new mesh (world coordinates), as one undo step."""
         if self._topo(node) is not topo:        # undone, moved or replaced while a big job ran
             raise geom.GeomError("The model changed while that was being worked out, so nothing was changed.")
@@ -881,7 +1621,10 @@ class CaddyTool(Tool):
         vl, fl = cs.to_local(cs.matrix_of(node), v, f)
         mesh, local, c = cs.recentred(node, vl, fl, move)
         params = None if old.params is None else {}
-        ops = list(extra) + [cs.SetMeshOperation(node, old, cs.NodeState(mesh, local, params))]
+        off = numpy.identity(4)
+        off[:3, 3] = -c
+        part = self._noted(node, v, f, off @ numpy.linalg.inv(cs.matrix_of(node)), what, cad, turn)
+        ops = list(extra) + [cs.SetMeshOperation(node, old, cs.NodeState(mesh, local, params, part))]
         removed = [o._node for o in extra if isinstance(o, RemoveSceneNodeOperation)]
         shift = numpy.identity(4)
         shift[:3, 3] = -c
@@ -889,7 +1632,7 @@ class CaddyTool(Tool):
             if kid.getMeshData() is not None and kid not in removed:
                 state = cs.NodeState.of(kid)
                 ops.append(cs.SetMeshOperation(kid, state,
-                                               cs.NodeState(state.mesh, shift @ state.transform, state.params)))
+                                               cs.NodeState(state.mesh, shift @ state.transform, state.params, state.part)))
         self._push(ops)
 
     def _run(self, triangles, compute, done, not_solid=None):
@@ -939,10 +1682,20 @@ class CaddyTool(Tool):
         self._job, self._job_callback = job, arrived
         job.start()
 
+    def _fuseEntry(self, volume):
+        got = self._volumeFrame(volume)
+        entry = {"do": "fuse", "op": "cut" if cs.is_cut(volume) else "join", "text": volume.getName()}
+        if got is not None:
+            fr, p = got
+            entry.update({k: p[k] for k in p if k != "matrix"})
+            entry["frame"] = [list(map(float, k)) for k in (fr.o, fr.x, fr.y, fr.n)]
+        return entry
+
     def _fuse(self, part, volumes):
         topo = self._topo(part)
-        edits = []
+        edits, what = [], []
         for v in volumes:
+            what.append(self._fuseEntry(v))
             solid = geom.Topo(*cs.world_mesh(v))      # welded: the boolean needs shared vertices
             edits.append(geom.Edit("cut" if cs.is_cut(v) else "join", (solid.V, solid.F), v.getName()))
 
@@ -955,7 +1708,7 @@ class CaddyTool(Tool):
                     Selection.add(part)
             finally:
                 self._own = own
-            self._commit(part, result[0], result[1], topo, [RemoveSceneNodeOperation(v) for v in volumes])
+            self._commit(part, result[0], result[1], topo, [RemoveSceneNodeOperation(v) for v in volumes], what)
             self._sk = None
             self._note = "Fused %d volume%s." % (len(volumes), "" if len(volumes) == 1 else "s")
             self._changed()
@@ -1209,6 +1962,27 @@ class CaddyTool(Tool):
 
     def _placeHalves(self, node, topo, plane, halves, both, volumes):
         (v, f), (v2, f2) = halves
+        was = cs.part_of(node) or cs.Part(None, (), "")
+        what = {"do": "cut", "text": "Cut with a plane"}
+        flat, flat2 = v, v2                 # where the halves were before they are laid down and moved apart
+        world = cadnotes.moved(was.cad, cs.matrix_of(node))
+        whole = cs.world_mesh(node)
+
+        def faces(points, tris, now):
+            """The CAD faces of a half, where that half ends up."""
+            if world is None:
+                return None
+            return cadnotes.moved(cadnotes.carried(world, *whole, points, tris), went(points, now)[0])
+
+        def went(points, now):
+            """(how a half was laid down and moved, whether a sketch in the scene belongs to that half)"""
+            fit = numpy.linalg.lstsq(numpy.c_[points, numpy.ones(len(points))], now, rcond=None)[0].T
+            side = plane.side(points.mean(axis=0)) > 0
+
+            def mine(e):
+                loop = geom.Frame(*(numpy.array(k) for k in e["frame"])).to3d(self._outline(e).pts)
+                return (plane.side(loop.mean(axis=0)) > 0) == side
+            return numpy.r_[fit, [[0, 0, 0, 1]]], mine
         if self._opts["lay"]:
             v, v2 = geom.lay_flat(v, plane.n), geom.lay_flat(v2, -plane.n)
         centre = (topo.V.min(axis=0) + topo.V.max(axis=0)) / 2
@@ -1230,11 +2004,13 @@ class CaddyTool(Tool):
             twin.setName(node.getName() + " (other half)")
             twin.setTransformation(Matrix())
             state = self._childState(v2, f2, None if node.callDecoration("getCaddyParams") is None else {})
+            back = numpy.linalg.inv(state.transform)
+            state.part = self._noted(node, v2, f2, back, [what], faces(flat2, f2, v2), went(flat2, v2))
             cs.set_state(twin, state)
             extra.append(AddSceneNodeOperation(twin, self._controller.getScene().getRoot()))
         self._opts["section"] = False
         self._clearSection()
-        self._commit(node, v, f, topo, extra)
+        self._commit(node, v, f, topo, extra, [what], faces(flat, f, v), went(flat, v))
         self._own = True
         try:                                # adding the second half must not move the selection
             Selection.clear()
@@ -1290,10 +2066,10 @@ class CaddyTool(Tool):
     def _whyLive():
         return "Fusing is off on this computer" if vendor_loader.problem() else "The model is not watertight"
 
-    def _editMesh(self, node, topo, edit, after):
+    def _editMesh(self, node, topo, edit, after, what):
         """Fuse an edit into a part; a part that is not watertight gets a live volume instead."""
         def done(result):
-            self._commit(node, result[0], result[1], topo)
+            self._commit(node, result[0], result[1], topo, what=[dict(what, text=edit.label)])
             after()
             self._note = "%s." % edit.label
             self._changed()
@@ -1318,7 +2094,8 @@ class CaddyTool(Tool):
 
         def after():
             self._pp = None
-        self._editMesh(pp["node"], pp["topo"], edit, after)
+        self._editMesh(pp["node"], pp["topo"], edit, after,
+                       {"do": "hole" if region.kind == "cylinder" else "pushpull", "by": round(float(pp["dist"]), 4)})
 
     def _applyEdge(self):
         e = self._edge
@@ -1328,7 +2105,7 @@ class CaddyTool(Tool):
 
         def after():
             self._edge = None
-        self._editMesh(e["node"], e["topo"], edit, after)
+        self._editMesh(e["node"], e["topo"], edit, after, {"do": self._opts["kind"], "size": float(self._opts["size"])})
 
     # ================================================================ drawing
     def _draw(self):
@@ -1343,9 +2120,46 @@ class CaddyTool(Tool):
             Logger.logException("w", "Cura Caddy: could not draw the overlay")
             self._handle.clearAll()
 
+    def _clip(self, uv):
+        """Triangle corners filling an outline; remembered, because it doesn't change while a shape is dragged."""
+        if self._opts["shape"] != "poly":            # these all bulge outwards: a fan will do
+            i = numpy.arange(1, len(uv) - 1)
+            return numpy.stack([numpy.zeros_like(i), i, i + 1], axis=1).reshape(-1)
+        key = numpy.round(uv - uv[0], 4).tobytes()
+        if key not in self._clips:
+            self._clips = {key: numpy.array(geom.earclip(uv)).reshape(-1)}
+        return self._clips[key]
+
+    def _drawGhosts(self, sk, lines):
+        """Fused sketches, faintly: in the plane being drawn on, or where they were drawn when there is none yet."""
+        h = self._handle
+        node = sk["part"] if sk is not None else self._part()
+        if node is None:
+            return
+        for loop, n, kid in self._alongside(node):
+            if kid is not None:
+                continue
+            if sk is None:
+                lines.append((loop + n * 0.08, h.GHOST, True, 0.6))
+            elif abs(n @ sk["frame"].n) > 0.9999:
+                fr = sk["frame"]
+                lines.append((fr.to3d(fr.to2d(loop), 0.08), h.GHOST, True, 0.6))
+
+    def _drawSnaps(self, sk, marks, lines):
+        """Small crosses on every centre, and the thing the mouse has snapped to."""
+        h, fr = self._handle, sk["frame"]
+        if self._opts["snap"] and (not sk["valid"] or self._drag is not None or self._pick_ref):
+            for c, _r, _name in sk["features"].centres[:60]:
+                marks.append(("dot", fr.to3d(c, 0.12)[0], fr.x, fr.y, h.PINK, 1.6))
+        m = self._mark
+        if m is not None:
+            marks.append((m["kind"], fr.to3d(m["uv"], 0.15)[0], fr.x, fr.y, h.PINK, 2.4))
+            lines += [(fr.to3d(l, 0.12), h.PINK, False, 0.6) for l in m["lines"] if numpy.linalg.norm(l[0] - l[1]) > 1e-3]
+
     def _drawUnsafe(self):
         h, w = self._handle, CaddyHandle.ExtraWidgets
         arrows, lines, canvas, centre = [], [], None, None
+        marks, labels, fills, facing = [], [], [], None
         node = self._selected()
         if node is not None and node.getMeshData() is not None:
             lo, hi = self._bounds(node)
@@ -1368,24 +2182,57 @@ class CaddyTool(Tool):
             if sk is None and self._new_body:
                 canvas = self._plateFrame().to3d([(-500, -500), (500, -500), (500, 500), (-500, 500)])
                 centre = numpy.zeros(3)
+            self._drawGhosts(sk or self._hover, lines)
+            if sk is None and self._hover is not None:
+                self._drawSnaps(self._hover, marks, lines)
+                lines += [(l + self._hover["frame"].n * 0.06, h.BLUE, True, 0.5) for l in self._hover["region"].loops]
             if sk is not None:
+                self._drawSnaps(sk, marks, lines)
                 fr = sk["frame"]
                 centre = fr.o if centre is None else centre
                 lift = 0.06
+                flat = h.faceOn(fr.n)
+                drawing = flat or (self._drag is not None and self._drag["type"] in ("draw", "move"))
+                facing = fr.n
                 if sk["region"] is not None:
+                    topo = sk["region"].topo
+                    fills.append((topo.V[topo.F[sk["region"].tris]] + fr.n * lift, h.PAPER))
                     lines += [(l + fr.n * lift, h.BLUE, True, 0.7) for l in sk["region"].loops]
                 if sk["editing"] is None:
                     canvas = fr.to3d([(-500, -500), (500, -500), (500, 500), (-500, 500)])
-                colour = h.ORANGE if sk["op"] == "cut" else h.GREEN
+                colour = h.CUT if sk["op"] == "cut" else h.JOIN
                 if sk["valid"]:
                     uv = self._polygon(sk).pts
                     depth = self._depth(sk) * (-1 if sk["op"] == "cut" else 1)
-                    top, tip = fr.to3d(uv, lift), fr.to3d(uv, depth)
-                    lines += [(top, colour, True, 1.0), (tip, colour, True, 0.7)]
-                    for i in range(0, len(uv), max(1, len(uv) // 6)):
-                        lines.append(((top[i], tip[i]), colour, False, 0.5))
-                    base, direction = self._depthArrow(sk)
-                    arrows.append((w.Arrow, base, direction, colour))
+                    top = fr.to3d(uv, lift)
+                    fills.append((top[self._clip(uv)], colour[:3] + (0.3,)))
+                    lines.append((top, colour, True, 1.4))
+                    if not drawing:                 # the depth, only where it can be made out
+                        tip = fr.to3d(uv, depth)
+                        lines.append((tip, colour, True, 0.6))
+                        for i in range(0, len(uv), max(1, len(uv) // 6)):
+                            lines.append(((top[i], tip[i]), colour, False, 0.4))
+                        base, direction = self._depthArrow(sk)
+                        arrows.append((w.Arrow, base, direction, colour))
+                    dims = self._dimLines(sk)
+                    for a, b, d in dims:
+                        p, q = fr.to3d((a, b), 2 * lift)
+                        along = (q - p) / numpy.linalg.norm(q - p)
+                        lines.append(((p, q), h.PINK, False, 0.7))
+                        tick = numpy.cross(fr.n, along) * 1.6 * h.unitSize()
+                        lines += [((e - tick, e + tick), h.PINK, False, 0.7) for e in (p, q)]
+                        labels.append((p, _fmt(abs(d)), -along, h.PINK))
+                    if drawing:                     # its own size, on the sides without a distance
+                        low, high = uv.min(axis=0), uv.max(axis=0)
+                        mid = (low + high) / 2
+                        for i in (0, 1) if self._opts["shape"] not in ("circle", "hex") else (1,):
+                            taken = [a[i] for a, b, _d in dims if abs(a[1 - i] - b[1 - i]) < 1e-6]
+                            up = not taken or taken[0] < mid[i]
+                            at = mid.copy()
+                            at[i] = high[i] if up else low[i]
+                            axis = fr.x if i == 0 else fr.y
+                            size = sk["w"] if i == 1 else sk["h"]
+                            labels.append((fr.to3d(at, 2 * lift)[0], _fmt(size), axis if up else -axis, colour))
                 elif sk["points"]:
                     pts = fr.to3d(numpy.array(sk["points"]), lift)
                     lines.append((pts, colour, False, 1.0))
@@ -1422,7 +2269,7 @@ class CaddyTool(Tool):
         elif self._mode == "edge" and self._edge is not None and self._edge["chain"] is not None:
             chain = self._edge["chain"]
             lines.append((chain.points, h.ORANGE, chain.closed, 1.6))
-        h.show(arrows, lines, canvas, centre)
+        h.show(arrows, lines, canvas, centre, marks, labels, fills, facing)
 
     # ================================================================ panel commands
     def command(self, text):
@@ -1436,8 +2283,38 @@ class CaddyTool(Tool):
         flag = value == "true"
         self._error = self._note = ""
         try:
-            if name == "mode":
+            if name == "turn":
+                self._app.getPreferences().setValue(TURN_PREF, flag)
+            elif name == "stepDetail" and value in ("normal", "fine"):
+                self._app.getPreferences().setValue("cura_caddy/step_quality", value)
+            elif name == "notes":
+                self._app.getPreferences().setValue(NOTES_PREF, flag)
+            elif name == "ghosts":
+                self._app.getPreferences().setValue(GHOST_PREF, flag)
+                self._lined = self._hover = self._mark = None
+            elif name == "revive":
+                self.revive()
+                return
+            elif name == "export3mf":
+                self.export3mf()
+            elif name == "enter":
+                self._enter()
+                return
+            elif name == "view" and self._sk is not None:
+                if value == "flat":
+                    self._turnTo(self._sk)
+                elif self._view is not None:
+                    self._turnBack()
+                else:                               # it was drawn looking straight on: step to one side
+                    fr, (_pos, origin, zoom) = self._sk["frame"], self._look()
+                    way = fr.n * 1.0 + fr.x * 0.7 - fr.y * 0.7
+                    far = numpy.linalg.norm(_pos - origin)
+                    self._startTurn((origin + way / numpy.linalg.norm(way) * far, origin, zoom))
+            elif name == "mode":
+                self._turnBack()
                 self._mode = value
+                self._hover = self._mark = None
+                self._pick_ref = False
                 self._sk = self._pp = self._edge = None
                 self._new_body = False
                 if value == "sketch":
@@ -1463,7 +2340,7 @@ class CaddyTool(Tool):
             elif name in ("sizeX", "sizeY", "sizeZ") and number is not None:
                 self.setSize(name[-1].lower(), number)
             elif name == "shape":
-                o["shape"] = value
+                o["shape"], o["toCentre"] = value, None
                 if self._sk is not None:
                     if value == "poly" or self._sk["base"] is None and not self._sk["valid"]:
                         self._sk.update({"points": [], "base": None, "valid": False})
@@ -1492,6 +2369,22 @@ class CaddyTool(Tool):
                     if name in ("w", "h") and o["shape"] != "poly":
                         sk["valid"] = min(sk["w"], sk["h"]) >= 0.2
                 if sk["editing"] is not None:
+                    self._updateVolume()
+            elif name == "snap":
+                o["snap"] = flag
+            elif name == "toCentre":
+                o["toCentre"] = flag
+            elif name == "pickRef" and self._sk is not None and self._sk["valid"]:
+                self._pick_ref = not self._pick_ref
+            elif name == "clearRef" and self._sk is not None:
+                self._sk["ref"] = None
+            elif name == "middle" and self._sk is not None and self._sk["valid"]:
+                self._sk["x"], self._sk["y"] = self._sk["features"].centres[0][0]
+                if self._sk["editing"] is not None:
+                    self._updateVolume()
+            elif name[:3] in ("dim", "ref") and number is not None and self._sk is not None and self._sk["valid"]:
+                self._setDim(name, number)
+                if self._sk["editing"] is not None:
                     self._updateVolume()
             elif name == "op" and self._sk is not None:
                 self._sk["op"] = value

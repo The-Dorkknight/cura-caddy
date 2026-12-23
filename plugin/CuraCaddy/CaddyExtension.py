@@ -17,12 +17,13 @@ from .StepReader import QUALITY_PREF
 
 
 class CaddyExtension(Extension):
-    def __init__(self, plugin_id, reader) -> None:
+    def __init__(self, plugin_id, reader, tool) -> None:
         super().__init__()
         self._id = plugin_id
         self._reader = reader
+        self._tool = tool
         self.setMenuName("Cura Caddy")
-        self.addMenuItem("Open Cura Caddy", self.openTool)
+        self.addMenuItem("Control panel", self.openTool)
         self.addMenuItem("New 20 mm block", self.newBlock)
         self.addMenuItem("Get STEP file support", reader.offerDownload)
         self.addMenuItem("STEP detail: normal", lambda: self._quality("normal"))
@@ -52,6 +53,7 @@ class CaddyExtension(Extension):
             return
         app.getController().setActiveStage("PrepareStage")
         app.getController().setActiveTool(self._id)
+        self._tool.openPanel()
 
     def _quality(self, value) -> None:
         CuraApplication.getInstance().getPreferences().setValue(QUALITY_PREF, value)

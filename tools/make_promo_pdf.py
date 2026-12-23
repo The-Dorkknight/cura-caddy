@@ -10,11 +10,12 @@ from PIL import Image
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # picture, caption (7 words at most), text, crop as fractions of the screenshot
-PART = (0.02, 0.24, 0.72, 0.80)
-PAGES = [("artwork.webp", "Cura Caddy: CAD inside Cura", "Fix a part without leaving the slicer. Version 0.2.2, work in progress. Nothing has been printed yet.", PART),
+PART = (0.335, 0.20, 0.835, 0.76)
+PAGES = [("artwork.webp", "Cura Caddy: CAD inside Cura", "Fix a part without leaving the slicer. Version 0.6.0, work in progress. Nothing has been printed yet.", PART),
          ("resize.webp", "Drag one wall. Only that moves", "Cura's Scale works from the middle, so the far wall moves too. Here it stays put.", PART),
          ("resize_stretch.webp", "Stretch it. Holes stay round", "Only the plain middle section gets longer. Holes and ends keep their size.", PART),
-         ("sketch.webp", "Sketch a pocket on the face", "Click a face, drag a shape, set the depth. Cut or add.", PART),
+         ("view_flat_sketch.webp", "It turns to face your sketch", "Click a face and draw on it flat, with the sizes written on the shape. Then set the depth.", PART),
+         ("snap_circle_dims.webp", "Dead centre, first try", "It finds the middle of holes and faces, and shows how far you are from each edge.", PART),
          ("live_cut_volume.webp", "Change your mind later", "Live volumes stay editable. The slicer does the cutting, so it costs your computer almost nothing.", PART),
          ("pushpull_hole.webp", "Wrong hole size? Type the right one", "Click the hole, type a diameter, press Apply.", PART),
          ("edge.webp", "Chamfers and fillets too", "Click a sharp edge, choose a size. Or go round the whole loop.", PART),
@@ -47,11 +48,13 @@ def main():
                 box = (0.325 + shift, 0.17, 0.715 + shift, 0.88) if tall else crop
                 if img == "artwork.webp":       # the painted title page: whole picture, or its top for a wide screen
                     box = (0, 0, 1, 1) if tall else (0, 0, 1, 0.55)
+                if img.startswith("view_flat"):
+                    box = (0.41, 0.17, 0.97, 0.76)
                 im = im.crop((int(box[0] * w), int(box[1] * h), int(box[2] * w), int(box[3] * h)))
-                k = (1080 if tall else 1400) / im.width
+                k = (900 if tall else 1220) / im.width
                 im = im.resize((int(im.width * k), int(im.height * k)), Image.LANCZOS)
                 p = os.path.join(tmp, "%d%d.jpg" % (tall, i))
-                im.save(p, "JPEG", quality=74)
+                im.save(p, "JPEG", quality=52, progressive=True)
                 parts.append('<section><div class="t"><h1>%s</h1><p>%s</p></div><img src="file://%s"></section>' % (cap, text, p))
             page = ("<html><meta charset='utf-8'><style>*{box-sizing:border-box}body{margin:0;font-family:'DejaVu Sans',Arial,sans-serif}"
                     "section{overflow:hidden;break-after:page;background:linear-gradient(160deg,#fff,#d9e7ff 60%%,#ffe3c4)}"

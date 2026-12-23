@@ -26,7 +26,7 @@ def main():
     ap.add_argument("--wheel", help="local cascadio wheel, used as the download source (tests STEP opening)")
     ap.add_argument("--out", default=os.path.join(tempfile.gettempdir(), "cura_caddy_smoke"))
     ap.add_argument("--save-docs", action="store_true", help="copy screenshots to docs/images")
-    ap.add_argument("--steps", choices=["steps", "deep", "plane"], default="steps", help="deep: project files, big model; plane: section view and cut")
+    ap.add_argument("--steps", choices=["steps", "deep", "plane", "snap", "view", "notes", "ghosts", "prof"], default="steps", help="deep: project files, big model; plane: section view and cut; snap: sketch snapping and distances; view: turning to the sketch, and the window; notes: CAD notes in 3MF files (needs --wheel); ghosts: lining up with fused sketches; prof: timings")
     ap.add_argument("--no-manifold", action="store_true", help="with --steps deep: remove the bundled library first")
     a = ap.parse_args()
     out = os.path.abspath(a.out)
@@ -49,7 +49,7 @@ def main():
         env["CC_NO_MANIFOLD"] = "1"
     if a.wheel:
         env["CC_HARNESS_WHEEL"] = os.path.abspath(a.wheel)
-        env["CC_HARNESS_STEP"] = os.path.join(HERE, "data", "plate.step")
+        env["CC_HARNESS_STEP"] = os.path.join(HERE, "data", "surfaces.step" if a.steps == "notes" else "plate.step")
     apprun = os.path.abspath(a.apprun)
     if a.no_manifold:           # one start installs the package, then the library goes missing
         subprocess.run(["timeout", "-s", "KILL", "60", "xvfb-run", "-a", apprun], cwd=os.path.dirname(apprun),

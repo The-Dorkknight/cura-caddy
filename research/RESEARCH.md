@@ -67,3 +67,42 @@ Found by starting seven real Curas, not by reading:
 - In Cura 5.13 `MeshData.getColors()` fails on this data; `getColorsAsByteArray()` works.
 - A copy made of a hidden part stays hidden, and a copied part without a build plate number is invisible. Both are handled.
 - Shared with the other Cura plug-ins as an artifact: https://claude.ai/artifact/XDhRZe4ZL3EiNv5ijmSvzA
+
+## Finding centres and edges in a mesh (0.3.0)
+
+An STL has no circles, only short straight steps, so they are worked out from the outline of the clicked face:
+
+- Points on a straight run are dropped first (within 0.004 mm).
+- A closed outline of 12 or more even steps that fits one circle is a hole. With fewer sides it is treated as a polygon, so an octagon keeps its edges to snap to.
+- Three or more equal steps that bend alike, between straight edges, are a rounded corner. Tested with 16, 48 and 200 steps to the circle.
+- On a 63,000-triangle part, finding the face and everything on it took about 40 ms on the test box. Above 150,000 triangles nothing is searched while only pointing; snapping starts when the button goes down.
+- Cura has no text for tools to draw in the scene, so the numbers are seven-segment figures made of rods, turned to face the camera.
+
+## Making the sketch quick and readable (0.4.0)
+
+- **Where the time went.** Not in finding edges or in Cura: 166 ms of every mouse move on a 24-hole plate went on building the overlay, one small rod at a time in Python. Building all rods of a colour in one numpy step took 7 ms on the same box (two cores, no graphics card).
+- **Why it was hard to read.** The sketch was drawn in perspective from wherever the camera stood, so a square looked like a diamond. CAD programs turn to face the plane; so does this now.
+- **Two steps, not one.** Turning while the button is held would slide the face from under the pointer, so the first click only turns. If you already face the plane, the first press draws.
+- **Cura's perspective matrix is doubled.** All terms, the bottom row too, are twice the textbook values. Work out sizes with `p[0,0] / |p[3,2]|`, not `p[0,0]`.
+- **Exactly overhead has no "up".** `lookAt` straight down spins the view. Standing 0.0005 off square fixes it and cannot be seen.
+- **A second window can steal clicks more than once.** Cura reads the selection picture from the current graphics context. Handing it back when the window reports a finished drawing was not enough: after its first showing the window took it again without another signal, and every click missed. An event filter on Cura's main window now hands it back before each mouse event. This applies to every Cura plug-in with its own window.
+
+## CAD notes in 3MF (0.5.0)
+
+- **Cura has a place for this.** Each model has a `metadata` dictionary. Cura's 3MF writer stores it per object, in mesh exports as well as projects, and the reader gives it back. Checked in 5.4 and 5.14: over 100 KB of text with quotes and angle brackets came back the same, and Cura without Caddy kept it through a second save.
+- **Not used:** `WorkspaceMetadataStorage`. It only works for project files and isn't tied to a model.
+- **Why 3MF suits hardpoints better than STL.** The hardpoint STL has 16 bits per triangle: enough for "a cylinder", not for its radius and axis. In 3MF there is room for the exact surface.
+- **Exact faces from STEP.** cascadio can write the kernel's surfaces and a face number per triangle (`include_brep=True`). On the test part, no corner was more than 0.0001 mm off its surface.
+- **Keeping faces through an edit.** The boolean library returns new triangles. Those left alone are recognised by their corners. Others are tested against each old surface: all three corners on it, and facing the right way. Curved faces get the slack their own old triangles needed, because a cut makes new corners on the flat facets. Left-overs are looked at again as new flat or round faces.
+- **Resizes.** A face may move, or scale with the part, or neither. Each is tried against the real corners. A hole that is no longer round is marked `free`, not called a cylinder.
+- **Safety.** A 3MF can come from anywhere. Wrong length, bad numbers, unknown types and compressed bombs are refused, and the model still opens.
+- **Marketplace rules** come from UltiMaker's wiki page "Creating Packages Plugins For The Marketplace": zip of one folder named like the package id, licence file in it, changelog for big updates, at most 50 MB, works on every system Cura runs on, sends no user data, changes only its own preferences, no updates outside their system. Picture sizes are not given there.
+- **Other readers.** lib3mf 2.5.0, the 3MF Consortium's own library, opens the files Cura 5.4 saves, with or without notes, with the same single warning. It refuses files from Cura 5.13 and 5.14, also without the notes, because those Curas number the first object 0 ("No Model Object ID has been given"). With the numbers raised by one, the same files open, notes included. trimesh opens them all. So the notes do no harm there, but programs built on lib3mf may not open 3MFs from new Curas at all.
+
+## Other slicers, and printers (0.6.0)
+
+- **What Cura's own 3MF looks like elsewhere.** The test part (2,036 triangles): PrusaSlicer 2.7.2 reported 6,108 open edges and 2,036 separate pieces, because Cura gives every triangle its own three corners. A live cut came in as a second solid.
+- **One file for all.** PrusaSlicer, and Bambu Studio with OrcaSlicer, each have their own way to mark a part as a cut, and neither is Cura's. So the export makes the cuts real and keeps the pieces in the notes instead.
+- **Result.** The same file in PrusaSlicer 2.7.2, OrcaSlicer 2.4.2 and Bambu Studio 2.6.0: one piece, no open edges, 33,872.55 mm3 in all three, the same as in Cura. lib3mf 2.5.0 reads it in strict mode with no warnings.
+- **Printers.** Marlin and Klipper read G-code, not 3MF. The export was sliced in Cura 5.14 and PrusaSlicer for an Ender 3, in OrcaSlicer with its Ender 3 profile, and in Bambu Studio with its A1 profile. Klipper (22 Dec 2026, built for the Ender 3 board) ran the first three from start to end in its test mode and produced the motor commands. A file with a move off the bed was refused, so the test can fail. OrcaSlicer's Ender 3 profile adds M201, M203 and M205, which Klipper reports as unknown and skips. Every command in those three files is in Marlin's source (22 Dec 2026). No real board or printer was used.
+- Bambu Studio's command line crashed with its Ender 3 V2 profile. It does the same with a plain STL, so it isn't the export.

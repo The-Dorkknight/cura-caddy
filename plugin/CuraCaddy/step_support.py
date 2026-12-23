@@ -181,7 +181,7 @@ def step_to_glb_bytes(cascadio, step_path, quality="normal"):
     work = tempfile.mkdtemp(prefix="cura_caddy_step_")
     try:
         out = os.path.join(work, "out.glb")
-        code = cascadio.step_to_glb(step_path, out, tol_linear=lin, tol_angular=ang)
+        code = cascadio.step_to_glb(step_path, out, tol_linear=lin, tol_angular=ang, include_brep=True)
         if code != 0 or not os.path.isfile(out) or os.path.getsize(out) == 0:
             raise RuntimeError("OpenCASCADE could not read this STEP file (error %s)." % code)
         with open(out, "rb") as f:

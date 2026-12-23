@@ -25,8 +25,10 @@ from cura.Scene.CuraSceneNode import CuraSceneNode
 from cura.Scene.SliceableObjectDecorator import SliceableObjectDecorator
 
 from . import step_support
+from .CaddyScene import CaddyPartDecorator, Part
 
 QUALITY_PREF = "cura_caddy/step_quality"
+YUP = numpy.array([[1.0, 0, 0, 0], [0, 0, 1, 0], [0, -1, 0, 0], [0, 0, 0, 1]])     # STEP is Z-up
 
 
 def lib_dir():
@@ -60,10 +62,10 @@ class StepReader(MeshReader):
         cascadio = step_support.load(lib_dir())
         if cascadio is None:
             return []
-        from . import geom
+        from . import cadnotes, geom
         quality = CuraApplication.getInstance().getPreferences().getValue(QUALITY_PREF)
         try:
-            parts = geom.read_glb(step_support.step_to_glb_bytes(cascadio, file_name, quality))
+            parts = geom.read_glb(step_support.step_to_glb_bytes(cascadio, file_name, quality), cadnotes)
         except Exception as exc:
             Logger.logException("e", "Cura Caddy: could not read %s" % file_name)
             self._say("Could not read %s: %s" % (os.path.basename(file_name), exc))
@@ -73,13 +75,14 @@ class StepReader(MeshReader):
         plate = app.getMultiBuildPlateModel().activeBuildPlate
         base = os.path.basename(file_name)
         meshes = []
-        for _name, verts, faces in parts:
+        for _name, verts, faces, cad in parts:
             if len(faces) == 0:
                 continue
             v = numpy.asarray(verts, dtype=numpy.float64)
             yup = numpy.column_stack([v[:, 0], v[:, 2], -v[:, 1]])  # same swap as the STL reader
             flat_v, flat_n = geom.flat_shaded(yup, numpy.asarray(faces))
-            meshes.append((numpy.asarray(flat_v, dtype=numpy.float32), numpy.asarray(flat_n, dtype=numpy.float32)))
+            meshes.append((numpy.asarray(flat_v, dtype=numpy.float32), numpy.asarray(flat_n, dtype=numpy.float32),
+                           cadnotes.moved(cad, YUP) if len(flat_v) == 3 * len(faces) else None))
         if not meshes:
             self._say("There is no solid or surface in %s." % base)
             return []
@@ -88,13 +91,16 @@ class StepReader(MeshReader):
         hi = numpy.max([m[0].max(axis=0) for m in meshes], axis=0)
         centre = (lo + hi) / 2.0
         nodes = []
-        for i, (v, n) in enumerate(meshes):
+        for i, (v, n, cad) in enumerate(meshes):
             node = CuraSceneNode()
             node.setMeshData(MeshData(vertices=v - centre, normals=n, file_name=file_name))
             node.setSelectable(True)
             node.setName(base if len(meshes) == 1 else "%s %d" % (base, i + 1))
             node.addDecorator(BuildPlateDecorator(plate))
             node.addDecorator(SliceableObjectDecorator())
+            shift = numpy.identity(4)
+            shift[:3, 3] = -centre
+            node.addDecorator(CaddyPartDecorator(Part(cadnotes.moved(cad, shift), (), base)))
             nodes.append(node)
         if len(nodes) == 1:
             return nodes[0]

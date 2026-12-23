@@ -356,10 +356,61 @@ def test_plugin_needs_only_what_every_cura_has():
     """Cura 5.14 dropped shapely and the plug-in stopped loading: allow nothing but numpy."""
     import ast
     folder = os.path.join(os.path.dirname(__file__), "..", "plugin", "CuraCaddy")
-    allowed = {"vendor_loader", "certifi", "numpy", "manifold3d", "cascadio", "UM", "cura", "PyQt6"} | set(sys.stdlib_module_names)
+    allowed = {"vendor_loader", "geom", "certifi", "numpy", "manifold3d", "cascadio", "UM", "cura", "PyQt6"} | set(sys.stdlib_module_names)
     for name in os.listdir(folder):
         if name.endswith(".py"):
             for n in ast.walk(ast.parse(open(os.path.join(folder, name), encoding="utf-8").read())):
                 mods = [a.name for a in n.names] if isinstance(n, ast.Import) else \
                     [n.module] if isinstance(n, ast.ImportFrom) and not n.level else []
                 assert all(x.split(".")[0] in allowed for x in mods), (name, mods)
+
+
+def _top_features(solid, x=0.0, z=0.0):
+    t = to_topo(solid)
+    r = g.region_at(t, t.raycast(np.array([x, 100.0, z]), np.array([0, -1.0, 0]))[0])
+    f = g.frame_for(r, up_hint=(0, 0, -1))
+    return t, f, g.features_of(r, f)
+
+
+def to_topo(solid):
+    k = solid.to_mesh()
+    turn = np.array([[1, 0, 0], [0, 0, -1], [0, 1, 0]])
+    return g.Topo(np.asarray(k.vert_properties)[:, :3] @ turn, np.asarray(k.tri_verts))
+
+
+def test_features_find_edges_holes_and_rounded_corners():
+    import manifold3d as m3
+    for segs in (16, 48, 200):
+        plate = m3.CrossSection([[(-30, -20), (30, -20), (30, 20), (-30, 20)]]).offset(5, m3.JoinType.Round, 2, segs).extrude(5)
+        plate -= m3.Manifold.cylinder(20, 4, 4, segs, True).translate((10, 6, 0))
+        plate -= m3.Manifold.cube((8, 4, 20), True).translate((-12, 0, 0))
+        t, f, F = _top_features(plate, 20, 0)
+        got = {(round(float(c[0]), 2), round(float(c[1]), 2)): (r and round(r, 2), n) for c, r, n in F.centres}
+        assert got[(0.0, 0.0)][1] == "middle of the face"
+        assert got[(10.0, 6.0)] == (4.0, "centre of the hole")
+        assert got[(-12.0, 0.0)] == (None, "middle of the opening")
+        corners = [k for k, v in got.items() if "corner" in v[1]]
+        assert sorted(corners) == [(-30.0, -20.0), (-30.0, 20.0), (30.0, -20.0), (30.0, 20.0)], (segs, got)
+        assert len(F.edges) == 8 and np.allclose(F.sides((10, 6)), ((-35, 35), (-25, 25)), atol=0.03)
+        assert F.in_opening((10, 6)) and not F.in_opening((20, 6))
+        assert g.region_on(t, f, (10, 6)).area == pytest.approx(g.region_on(t, f, (20, 0)).area)
+
+
+def test_features_of_awkward_outlines():
+    octagon = g.Features([g.ngon(8, 20).pts])
+    assert len(octagon.edges) == 8                       # few sides: edges to snap to, not a circle
+    disc = g.Features([g.circle(30).pts])
+    assert not disc.edges and disc.centres[0][1] == pytest.approx(15) and np.allclose(disc.sides((3, 2)), ((-15, 15), (-15, 15)), atol=0.02)
+    ell = g.Features([[(0, 0), (40, 0), (40, 10), (10, 10), (10, 30), (0, 30)]])
+    assert np.allclose(ell.sides((5, 20)), ((0, 10), (0, 30))) and np.allclose(ell.sides((30, 5)), ((0, 40), (0, 10)))
+    split = g.Features([[(0, 0), (5, 0), (12, 0), (20, 0), (20, 10), (20, 20), (0, 20)]])
+    assert len(split.edges) == 4                         # points along a straight edge are ignored
+    assert not g.Features().has_face and len(g.Features().centres) == 1
+
+
+def test_side_names_match_the_resize_panel():
+    top, front = g.Frame((0, 0, 0), (1, 0, 0), (0, 0, -1), (0, 1, 0)), g.Frame((0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1))
+    left = g.Frame((0, 0, 0), (0, 0, 1), (0, 1, 0), (-1, 0, 0))
+    assert g.side_names(top) == ["Left", "Right", "Front", "Back"]
+    assert g.side_names(front) == ["Left", "Right", "Bottom", "Top"]
+    assert g.side_names(left) == ["Back", "Front", "Bottom", "Top"]

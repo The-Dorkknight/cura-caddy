@@ -12,7 +12,7 @@ def getMetaData():
             "name": "Cura Caddy",
             "description": "CAD mode: resize one side, sketch, push/pull, chamfer and fillet",
             "icon": "tool_icon.svg",
-            "tool_panel": "CaddyPanel.qml",
+            "tool_panel": "ToolButtonPanel.qml",
             "weight": 4,
         },
         "mesh_reader": [
@@ -26,10 +26,11 @@ def register(app):
     try:
         from . import CaddyExtension, CaddyTool, StepReader
         reader = StepReader.StepReader()
+        tool = CaddyTool.CaddyTool()
         return {
-            "tool": CaddyTool.CaddyTool(),
+            "tool": tool,
             "mesh_reader": reader,
-            "extension": CaddyExtension.CaddyExtension("CuraCaddy", reader),
+            "extension": CaddyExtension.CaddyExtension("CuraCaddy", reader, tool),
         }
     except Exception as exc:        # Cura only says "could not be loaded": say why as well
         _explain(exc)

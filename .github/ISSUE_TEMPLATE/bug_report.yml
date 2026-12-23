@@ -6,7 +6,7 @@ body:
     attributes:
       label: Cura Caddy version
       description: Shown in Marketplace > Manage and in plugin.json
-      placeholder: "0.2.2"
+      placeholder: "0.6.0"
     validations: {required: true}
   - type: input
     id: cura

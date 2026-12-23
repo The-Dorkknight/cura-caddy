@@ -1,0 +1,3 @@
+- Fused sketches stay as faint outlines that new sketches snap to, from either side of the part.
+- New sketches also line up with round holes and posts anywhere in the part.
+- Export 3MF for any slicer: opens as one clean solid in PrusaSlicer, OrcaSlicer and Bambu Studio, and can be taken apart again in Cura.

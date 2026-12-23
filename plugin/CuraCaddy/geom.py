@@ -1050,6 +1050,221 @@ def earclip(P):
     return [t[::-1] for t in out] if area < 0 else out
 
 
+# ------------------------------------------------------------------ what a sketch can snap to
+
+class Features:
+    """Straight edges and centres of a flat face, in the face's own 2D.
+
+    edges: [(a, b, outer)], centres: [(uv, radius or None, name)], lo/hi: extent of the face.
+    """
+
+    def __init__(self, loops=(), middle="middle of the face"):
+        self.edges, self.centres, self.inner = [], [], []
+        loops = [np.asarray(l, float) for l in loops]
+        self.lo = self.hi = np.zeros(2)
+        self.has_face = bool(loops)
+        found = [(np.zeros(2), None, middle)]
+        if loops:
+            outer = max(range(len(loops)), key=lambda i: Polygon(loops[i]).area)
+            self.lo, self.hi = loops[outer].min(0), loops[outer].max(0)
+            found = [((self.lo + self.hi) / 2, None, middle)]
+            for i, loop in enumerate(loops):
+                edges, rounds = _outline_parts(loop)
+                self.edges += [(a, b, i == outer) for a, b in edges]
+                whole = [r for r in rounds if r[2]]
+                if i != outer:
+                    self.inner.append(loop)
+                    found += [(c, r, "centre of the hole") for c, r, _w in whole] or \
+                        [((loop.min(0) + loop.max(0)) / 2, None, "middle of the opening")]
+                found += [(c, r, "centre of the rounded corner") for c, r, w in rounds if not w]
+                if i == outer:
+                    found[0] = (found[0][0], whole[0][1] if whole else None, middle)
+        for c in found:
+            self.add_centre(*c)
+
+    def add_centre(self, uv, radius, name):
+        uv = np.asarray(uv, float)
+        here = [c for c in self.centres if np.linalg.norm(uv - c[0]) <= 0.02]
+        # a second, different radius round the same centre is kept: a counterbore has two
+        if not here or radius and all(c[1] is None or abs(c[1] - radius) > 0.02 for c in here):
+            self.centres.append((here[0][0] if here else uv, radius, name))
+
+    def add_outline(self, loop, name):
+        """Something that isn't on this face but can be lined up with: another sketch, a round part elsewhere."""
+        loop = np.asarray(loop, float)
+        edges, rounds = _outline_parts(loop)
+        self.edges += [(a, b, False) for a, b in edges]
+        whole = [r for r in rounds if r[2]]
+        if whole:
+            self.add_centre(whole[0][0], whole[0][1], name)
+        else:
+            self.add_centre((loop.min(0) + loop.max(0)) / 2, None, name)
+            for c, r, _w in rounds:
+                self.add_centre(c, r, "centre of the rounded corner")
+
+    def in_opening(self, uv):
+        return any(inside2d(l, uv) for l in self.inner)
+
+    def guides(self, axis):
+        """Edges running straight across this axis: [(coordinate, where along the other axis)]."""
+        out = []
+        for a, b, _o in self.edges:
+            d = b - a
+            if abs(d[axis]) < 0.01 * abs(d[1 - axis]):
+                out.append(((a[axis] + b[axis]) / 2, (a[1 - axis] + b[1 - axis]) / 2))
+        return out
+
+    def sides(self, uv):
+        """Where the outside of the face is, left/right/below/above a point: ((left, right), (below, above))."""
+        res = []
+        for axis in (0, 1):
+            low, high = [], []
+            for a, b, outer in self.edges:
+                d, o = b - a, 1 - axis
+                if outer and abs(d[axis]) < 0.01 * abs(d[o]) and \
+                        min(a[o], b[o]) - 1e-3 <= uv[o] <= max(a[o], b[o]) + 1e-3:
+                    c = (a[axis] + b[axis]) / 2
+                    (low if c <= uv[axis] else high).append(c)
+            res.append((max(low) if low else self.lo[axis], min(high) if high else self.hi[axis]))
+        return tuple(res)
+
+    def nearest_edge(self, uv):
+        """(distance, a, b, foot of the perpendicular) or None."""
+        best = None
+        for a, b, _o in self.edges:
+            t = np.clip((uv - a) @ (b - a) / ((b - a) @ (b - a)), 0, 1)
+            foot = a + t * (b - a)
+            d = float(np.linalg.norm(uv - foot))
+            if best is None or d < best[0]:
+                best = (d, a, b, foot)
+        return best
+
+
+def inside2d(loop, p):
+    a, b = np.asarray(loop, float), np.roll(np.asarray(loop, float), -1, 0)
+    up = (a[:, 1] > p[1]) != (b[:, 1] > p[1])
+    a, b = a[up], b[up]
+    return bool((p[0] < (b[:, 0] - a[:, 0]) * (p[1] - a[:, 1]) / (b[:, 1] - a[:, 1]) + a[:, 0]).sum() % 2)
+
+
+def _fit_circle(P):
+    A = np.column_stack([2 * P, np.ones(len(P))])
+    x = np.linalg.lstsq(A, (P ** 2).sum(1), rcond=None)[0]
+    c, r = x[:2], math.sqrt(max(x[2] + x[:2] @ x[:2], 0.0))
+    return c, r, float(np.abs(np.linalg.norm(P - c, axis=1) - r).max())
+
+
+def _outline_parts(loop):
+    """Split a closed outline into straight edges and round parts [(centre, radius, whole circle)]."""
+    P = np.asarray(loop, float)
+    P = P[np.linalg.norm(P - np.roll(P, 1, 0), axis=1) > 1e-6]
+    if len(P) < 3:
+        return [], []
+    keep, last = [], P[-1]                     # drop points that lie on a straight run
+    for i in range(len(P)):
+        nxt = P[(i + 1) % len(P)]
+        d = nxt - last
+        off = abs(d[0] * (P[i] - last)[1] - d[1] * (P[i] - last)[0]) / max(np.linalg.norm(d), 1e-9)
+        if off > 0.004 or (P[i] - last) @ (nxt - P[i]) < 0:
+            keep.append(i)
+            last = P[i]
+    P = P[keep]
+    n = len(P)
+    if n < 3:
+        return [], []
+    E = np.roll(P, -1, 0) - P                  # edge i runs from point i to i + 1
+    ln = np.linalg.norm(E, axis=1)
+    prev = np.roll(E, 1, 0)
+    turn = np.degrees(np.arctan2(prev[:, 0] * E[:, 1] - prev[:, 1] * E[:, 0], (prev * E).sum(1)))   # at point i
+    if n >= 12 and np.abs(turn).max() < 40:
+        c, r, err = _fit_circle(P)
+        if err < max(0.02, 0.01 * r) and r < 1e4:
+            return [], [(c, r, True)]
+    round_edge = np.zeros(n, bool)
+    rounds = []
+    start = int(np.argmax(np.abs(turn) >= 40)) if (np.abs(turn) >= 40).any() else int(np.argmax(ln))
+    i = 0
+    while i < n:
+        a = (start + i) % n
+        k = 1                                  # how many edges in a row bend alike
+        while i + k < n:
+            q, t = (start + i + k) % n, turn[(start + i + 1) % n]
+            if not (0.3 < abs(turn[q]) < 40 and turn[q] * t > 0 and abs(turn[q] - t) < 0.3 * abs(t)
+                    and abs(ln[q] - ln[a]) < 0.15 * ln[a]):
+                break
+            k += 1
+        if k >= 3:
+            ids = [(a + j) % n for j in range(k + 1)]
+            c, r, err = _fit_circle(P[ids])
+            if err < max(0.02, 0.01 * r):
+                round_edge[ids[:-1]] = True
+                rounds.append((c, r, False))
+                i += k
+                continue
+        i += 1
+    edges = [(P[j], P[(j + 1) % n]) for j in range(n) if not round_edge[j] and ln[j] > 0.2]
+    return edges, rounds
+
+
+def features_of(region, frame):
+    return Features([frame.to2d(l) for l in region.loops])
+
+
+def round_parts(topo, n, most=200):
+    """Round holes and posts anywhere in the part that run along n: [(a point on the axis, radius)]."""
+    wall = np.flatnonzero(np.abs(topo.N @ n) < 0.02)
+    if len(wall) < 8:
+        return []
+    back = np.full(len(topo.F), -1, np.int64)
+    back[wall] = np.arange(len(wall))
+    e = back[topo.edge_tris]
+    keep = (e >= 0).all(1) & (topo.edge_deg < SMOOTH_DEG)
+    lab = _labels(len(wall), e[keep, 0], e[keep, 1])
+    order = np.argsort(lab, kind="stable")
+    cuts = np.flatnonzero(np.diff(lab[order])) + 1
+    x, y, n = _basis(n)
+    B = np.stack([x, y], 1)
+    out = []
+    for g in sorted(np.split(order, cuts), key=len, reverse=True)[:5 * most]:
+        if len(g) < 8 or len(out) >= most:
+            break
+        P = topo.V[np.unique(topo.F[wall[g]])]
+        c, r, err = _fit_circle(P @ B)
+        if not 0.1 < r < 1e4 or err > max(0.02, 0.01 * r):
+            continue
+        a = np.sort(np.arctan2(*((P @ B - c).T)))
+        if np.diff(np.r_[a, a[0] + 2 * math.pi]).max() < math.radians(60):      # all the way round
+            out.append((B @ c + n * float((P @ n).mean()), r))
+    return out
+
+
+def region_on(topo, frame, uv):
+    """The flat face lying in a drawing plane, nearest to a point of it; None if there is none."""
+    p = frame.to3d(uv)[0]
+    flat = np.flatnonzero((topo.N @ frame.n > 0.9999) & (np.abs((topo.V - frame.o) @ frame.n)[topo.F] < 0.02).all(1))
+    if not len(flat):
+        return None
+    T = topo.V[topo.F[flat]]
+    order = np.argsort(np.linalg.norm(T.mean(1) - p, axis=1))
+    for k in order[:200]:
+        t2 = frame.to2d(T[k])
+        if inside2d(t2, frame.to2d(p)[0]):
+            return region_at(topo, flat[k])
+    return region_at(topo, flat[order[0]])
+
+
+def side_names(frame):
+    """What the low and high ends of the sketch's x and y are called, as in the Resize panel."""
+    words = (("Left", "Right"), ("Bottom", "Top"), ("Back", "Front"))
+    i = int(np.argmax(np.abs(frame.x)))
+    y = np.abs(frame.y)
+    y[i] = -1
+    out = []
+    for v, k in ((frame.x, i), (frame.y, int(np.argmax(y)))):
+        out += list(words[k] if v[k] > 0 else words[k][::-1])
+    return out
+
+
 class Polygon:
     """A closed outline in face coordinates. pts is (n, 2); the first point is not repeated."""
 
@@ -1210,8 +1425,11 @@ def drag_box(V, axis, side, new_len, mode="scale", gap=None):
 _COMP = {5120: "<i1", 5121: "<u1", 5122: "<i2", 5123: "<u2", 5125: "<u4", 5126: "<f4"}
 
 
-def read_glb(data):
-    """Solids in a GLB made by cascadio (metres), as (name, V, F) in mm, placed as in the file."""
+def read_glb(data, notes=None):
+    """Solids in a GLB made by cascadio (metres), as (name, V, F) in mm, placed as in the file.
+
+    notes: the cadnotes module; then each entry also gets a Cad (or None) saying which CAD face each triangle is.
+    """
     if data[:4] != b"glTF":
         raise GeomError("The STEP file could not be read.")
     pos, js, blob = 12, None, b""
@@ -1254,7 +1472,7 @@ def read_glb(data):
         if "mesh" not in nd:
             continue
         mesh = js["meshes"][nd["mesh"]]
-        Vs, Fs, k = [], [], 0
+        Vs, Fs, k, marks, entries, known = [], [], 0, [], [], notes is not None
         for p in mesh["primitives"]:
             if p.get("mode", 4) != 4:
                 continue
@@ -1264,12 +1482,32 @@ def read_glb(data):
             Vs.append(v)
             Fs.append(f + k)
             k += len(v)
+            brep = (p.get("extensions") or {}).get("TM_brep_faces")
+            if known and brep and "faceIndices" in brep:
+                i = acc(brep["faceIndices"]).reshape(-1).astype(np.int64)
+                known = len(i) == len(f)
+                marks.append(i + len(entries))
+                by = {int(e.get("face_index", j)): e for j, e in enumerate(brep["faces"]) if e}
+                entries += [dict(by.get(j) or {}, face_index=len(entries) + j) for j in range(int(i.max()) + 1)]
+            else:
+                known = False
         if Vs:
             V = np.concatenate(Vs) @ M[:3, :3].T + M[:3, 3]
             F = np.concatenate(Fs)
             if np.linalg.det(M[:3, :3]) < 0:
                 F = F[:, ::-1]
-            out.append((nd.get("name") or mesh.get("name") or "Part", V * 1000.0, F))
+            item = (nd.get("name") or mesh.get("name") or "Part", V * 1000.0, F)
+            if notes is not None:
+                cad = None
+                if known:
+                    mm = M.copy()
+                    mm[:3, 3] *= 1000.0
+                    try:
+                        cad = notes.checked(notes.moved(notes.from_brep(entries, np.concatenate(marks)), mm), item[1], F)
+                    except Exception:           # the notes are an extra: the part itself still opens
+                        cad = None
+                item += (cad,)
+            out.append(item)
     if not out:
         raise GeomError("There are no solid bodies in that STEP file.")
     return out[::-1]

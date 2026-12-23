@@ -1,5 +1,55 @@
 # Changelog
 
+## 0.6.0-wip (2026-12-23)
+
+Ghost sketches, and a 3MF that opens in other slicers (both asked for by Matthew).
+
+- **Ghosts:** a fused sketch stays as a faint outline. New sketches snap to its centre, corners, edges and size, and can be measured from it, on any parallel face. Ghosts follow stretches, scaling, moves, undo and cutting in two, and come back from a saved file.
+- **Round holes and posts anywhere in the part** can be lined up with, also when they don't reach the face being drawn on (`geom.round_parts`).
+- **Export 3MF for any slicer...** (`threemf.py`, `sharing.py`) replaces the 0.5.0 export, which only Cura could use properly: other slicers saw thousands of gaps, and live cuts as solid lumps. Now it is one watertight solid.
+- **Make sketches editable again:** takes such a file apart again in Cura. One undo step.
+- **Fixed:** after a resize or a cut laid flat, the positions of sketches in the saved notes were wrong.
+- **Tested for real** (Linux, software graphics, simulated mouse): 14 ghost checks in each of Cura 5.4, 5.8, 5.10, 5.12, 5.13 and 5.14; 34 for the notes and the export in 5.4, 5.8, 5.13 and 5.14; everything else again in 5.14, parts of it in 5.4 and 5.13. 81 unit tests.
+- **The export was opened and sliced** in Cura 5.14, PrusaSlicer 2.7.2, OrcaSlicer 2.4.2 and Bambu Studio 2.6.0 (from their command lines): one watertight solid, same volume in each. The G-code from the first three ran through Klipper's own test mode for an Ender 3 to the end, and uses only commands that are in Marlin's source.
+- **Not tested:** other slicers, a real printer or board, real Windows, Mac, a 7th-gen i3.
+
+## 0.5.0-wip (2026-12-23)
+
+CAD notes in 3MF files (Matthew's idea), and a kit for the UltiMaker Marketplace.
+
+- **Reopen and carry on:** volumes you haven't fused keep their sketch when a 3MF or project is saved and opened again (`cadnotes.py`, `CaddyScene.py`). Before, the numbers were lost.
+- **Hardpoints for STEP parts:** every triangle keeps the exact plane, cylinder, cone, sphere or torus it came from, through pockets, cuts, chamfers, stretches, undo and splitting. Saved in the 3MF with the CAD corners. Parts from an STL that you edit get the flat and round faces that can be found.
+- **A list of what was done** to the part, saved too.
+- **Export 3MF...** button and a **Keep CAD notes in 3MF files** tick in the control panel.
+- **`tools/caddy_3mf.py`** reads the notes without Cura and writes hardpoint STLs. Format in `CAD_NOTES.md`.
+- **`tools/make_marketplace.py`** makes the folder to submit to the UltiMaker Marketplace: upload zip, texts, pictures, steps and checks.
+- **Tested for real** (Linux, software graphics, simulated mouse): 26 new checks in each of Cura 5.4, 5.8, 5.10, 5.12, 5.13 and 5.14. In 5.14 also the 61 basic checks, 33 for snapping, 25 for the view, 43 for Plane and 23 deep ones; the basic ones in 5.4, 5.8 and 5.13 too. 76 unit tests.
+- **Not tested:** the 3MF in other slicers, the Marketplace form itself, real Windows, Mac, a 7th-gen i3, a print.
+
+## 0.4.0-wip (2026-12-23)
+
+Sketching made quicker and easier to read (asked for by Matthew).
+
+- **Quicker** (`CaddyHandle.py`): redrawing the sketch took up to 166 ms for every mouse move on a busy face (a plate with 24 holes). Now about 7 ms on the same box.
+- **Flat** (`CaddyTool.py`): the first click on a face turns the view to look straight at it; then you draw. **3D view** swings back to show the depth. It returns by itself after Apply or Cancel. There is a tick to turn this off.
+- **Clearer:** white face, filled shape (orange cuts, green adds), width and height written on it. The depth box and arrow only show in 3D.
+- **Control panel window** (`CaddyWindow.py`, `CaddyWindow.qml`, `ControlPanel.py`): every setting is now in a window you can move and resize. Apply and Cancel stay in sight; Enter and Esc do the same. STEP detail is in there too.
+- **Fix in the shared window code:** after a new window opened, Cura could miss clicks on the model until the next redraw. It is now put right before every mouse event.
+- **Tested for real** (Linux, software graphics, simulated mouse): 25 new checks, the 33 for snapping and the 57 basic ones in each of Cura 5.4, 5.8, 5.10, 5.12, 5.13 and 5.14; Plane mode's 43 in 5.4, 5.13 and 5.14; the 23 deep ones in 5.14. 61 unit tests. Cura's own slicing engine dropped its connection in one of the runs and the same check passed when repeated.
+- **Not tested:** a real mouse and graphics card, real Windows, Mac, a 7th-gen i3, a print.
+
+## 0.3.0-wip (2026-12-22)
+
+Placing a sketch exactly where you want it (asked for by Matthew).
+
+- **Snapping** (`geom.py`: `Features`, `CaddyTool.py`): to edges, corners, the middle of an edge, and level with a centre. It shows what it will catch before you press. Shift or a tick box turns it off.
+- **Centres:** the face, holes, openings, rounded corners and unfused volumes are found and marked. You can press inside a hole to start a circle on its centre.
+- **Distances from the edges:** drawn on the part, and typed in the panel. **Measure from...** picks another edge or a hole.
+- **Drag a drawn shape to move it.** Before, dragging inside it started a new one. Applied live volumes can be dragged and measured too.
+- **Circles** can stop exactly at an edge, or at the size of the hole underneath.
+- **Tested for real** (Linux, software graphics, simulated mouse): 33 new checks in each of Cura 5.4, 5.8, 5.13 and 5.14, and the older 57 and 43 again in 5.14. 61 unit tests.
+- **Not tested:** a real mouse and graphics card, real Windows, Mac, a 7th-gen i3, a print.
+
 ## 0.2.2-wip (2026-12-22)
 
 Artwork only. The plug-in's code is the same as 0.2.1.

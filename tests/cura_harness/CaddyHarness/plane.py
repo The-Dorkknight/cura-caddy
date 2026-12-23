@@ -3,6 +3,7 @@
 """Section view and plane cut in real Cura. Run with: smoke_cura.py ... --steps plane"""
 import copy
 import os
+import time
 
 import numpy
 
@@ -32,6 +33,12 @@ def run(h):
         h.tool = controller.getActiveTool()
 
     def pixel(at):
+        for m in list(app.getVisibleMessages()):     # Cura's own pop-ups can cover the part
+            m.hide()
+        for _ in range(30):
+            app.processEvents()
+            time.sleep(0.02)
+        h.tool._panel.giveBack()
         img = app.getMainWindow().grabWindow()
         p = h.pixel(at)
         c = img.pixelColor(int(p.x() * img.width() / app.getMainWindow().width()),
@@ -65,9 +72,9 @@ def run(h):
     cmd("axis=x")
     cmd("pos=60")
     yield 1000
-    panel = h.item("caddyApplyPlane")
+    panel = h.item("caddyApply")
     bottom = panel.mapToScene(QPointF(0, panel.height())).y()
-    h.check("opened without a click, the whole panel fits in the window", bottom < app.getMainWindow().height(), "%.0f" % bottom)
+    h.check("the Cut here button is in sight", bottom <= h.panel().height(), "%.0f" % bottom)
     r, g, b = pixel((lo0[0] + 60, 6, 13))
     h.check("the cut face shows in its own colour (red-orange, not Cura yellow)", r > 120 and r > 1.4 * g and g < 1.3 * b, "%s" % ((r, g, b),))
     h.shot("plane_section")
@@ -163,7 +170,7 @@ def run(h):
     cmd("axis=x")
     cmd("pos=30")
     yield 600
-    h.clickItem(h.item("caddyApplyPlane"))
+    h.clickItem(h.item("caddyApply"))
     yield 1500
     halves = [n for n in h.nodes()]
     total = sum(volume(n) for n in halves)

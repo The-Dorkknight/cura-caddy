@@ -64,6 +64,74 @@ Biggest code files:
 - `setup.py` +1 / -1
 - `.github/ISSUE_TEMPLATE/bug_report.yml` +1 / -1
 
+## v0.3.0-wip (2026-12-22)
+
+34 files, +1043 / -68 lines.
+
+Biggest code files:
+
+- `plugin/CuraCaddy/CaddyTool.py` +425 / -46
+- `tests/cura_harness/CaddyHarness/snap.py` +221 / -0
+- `plugin/CuraCaddy/geom.py` +172 / -0
+- `plugin/CuraCaddy/CaddyHandle.py` +52 / -2
+- `tests/test_geom.py` +51 / -0
+- `plugin/CuraCaddy/CaddyPanel.qml` +45 / -0
+- `tests/cura_harness/CaddyHarness/__init__.py` +10 / -0
+- `tools/make_promo_pdf.py` +2 / -1
+- `tests/smoke_cura.py` +1 / -1
+- `setup.py` +1 / -1
+
+## v0.4.0-wip (2026-12-23)
+
+57 files, +1004 / -124 lines.
+
+Biggest code files:
+
+- `plugin/CuraCaddy/ControlPanel.py` +220 / -0
+- `plugin/CuraCaddy/CaddyTool.py` +202 / -11
+- `tests/cura_harness/CaddyHarness/view.py` +176 / -0
+- `plugin/CuraCaddy/CaddyWindow.qml` +84 / -0
+- `plugin/CuraCaddy/CaddyPanel.qml` +20 / -64
+- `plugin/CuraCaddy/CaddyWindow.py` +69 / -0
+- `plugin/CuraCaddy/CaddyHandle.py` +49 / -17
+- `tests/cura_harness/CaddyHarness/prof.py` +50 / -0
+- `tests/cura_harness/CaddyHarness/__init__.py` +37 / -8
+- `plugin/CuraCaddy/ToolButtonPanel.qml` +24 / -0
+
+## v0.5.0-wip (2026-12-23)
+
+64 files, +3060 / -39 lines.
+
+Biggest code files:
+
+- `tools/hstl.py` +606 / -0
+- `plugin/CuraCaddy/cadnotes.py` +404 / -0
+- `tests/cura_harness/CaddyHarness/notes.py` +220 / -0
+- `tools/make_marketplace.py` +180 / -0
+- `tools/caddy_3mf.py` +151 / -0
+- `plugin/CuraCaddy/CaddyTool.py` +133 / -13
+- `plugin/CuraCaddy/CaddyScene.py` +140 / -2
+- `tests/test_notes.py` +132 / -0
+- `plugin/CuraCaddy/geom.py` +27 / -4
+- `plugin/CuraCaddy/StepReader.py` +11 / -5
+
+## v0.6.0-wip (2026-12-23)
+
+61 files, +891 / -65 lines.
+
+Biggest code files:
+
+- `plugin/CuraCaddy/CaddyTool.py` +240 / -37
+- `tests/cura_harness/CaddyHarness/ghosts.py` +184 / -0
+- `plugin/CuraCaddy/sharing.py` +84 / -0
+- `plugin/CuraCaddy/threemf.py` +65 / -0
+- `plugin/CuraCaddy/cadnotes.py` +62 / -0
+- `tests/test_notes.py` +61 / -0
+- `tests/cura_harness/CaddyHarness/notes.py` +43 / -4
+- `plugin/CuraCaddy/geom.py` +45 / -2
+- `plugin/CuraCaddy/CaddyScene.py` +22 / -2
+- `plugin/CuraCaddy/CaddyPanel.qml` +9 / -1
+
 ## v0.1.0-wip (2026-12-22)
 
 78 files, +6787 / -0 lines.

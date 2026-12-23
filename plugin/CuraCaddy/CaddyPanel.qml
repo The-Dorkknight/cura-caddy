@@ -14,29 +14,15 @@ Item
     width: column.width
     height: column.height
 
-    // Cura lines a tool's panel up with the window only when its button is clicked. Opened from the
-    // Extensions menu, a tall panel would run off the bottom: ask for the same alignment here.
-    Component.onCompleted:
-    {
-        for (var p = base.parent, i = 0; p && i < 8; p = p.parent, i++)
-        {
-            for (var k = 0; p.states && k < p.states.length; k++)
-            {
-                if (p.states[k].name === "anchorAtBottom" && p.state === "") { p.state = "anchorAtBottom"; return }
-            }
-        }
-    }
-
-    // the active tool is reached through UM.ActiveTool up to about Cura 5.4 and through UM.Controller after it
-    readonly property var host: UM.Controller.triggerActionWithData !== undefined ? UM.Controller : UM.ActiveTool
-    property var st: host.properties.getValue("State")
+    // panel is CaddyWindow.py
+    property var st: panel.caddy
+    property int panelWidth: 320
     readonly property int gap: UM.Theme.getSize("narrow_margin").width
-    readonly property int panelWidth: Math.round(UM.Theme.getSize("setting_control").width * 2.7)
     readonly property int labelWidth: Math.round(panelWidth * 0.26)
     readonly property int fieldWidth: Math.round(panelWidth * 0.23)
 
     function v(name, fallback) { return (st === undefined || st === null || st[name] === undefined) ? fallback : st[name] }
-    function send(name, value) { host.triggerActionWithData("command", name + "=" + value) }
+    function send(name, value) { panel.send(name + "=" + value) }
     readonly property string mode: v("mode", "resize")
 
     component ModeButton: Cura.SecondaryButton
@@ -182,6 +168,16 @@ Item
                 Choice { key: "shape"; value: "hex"; text: "Hexagon" }
                 Choice { key: "shape"; value: "poly"; text: "Free" }
             }
+            Tick { key: "turn"; text: "Turn to face the sketch"; visible: !base.v("sketch", false); objectName: "caddyTurn" }
+            Tick { key: "snap"; text: "Snap to edges and centres"; visible: !base.v("sketch", false); objectName: "caddySnap" }
+            Tick { key: "ghosts"; text: "Show fused sketches"; visible: !base.v("sketch", false) && base.v("ghostCount", 0) > 0; objectName: "caddyGhosts" }
+            Action
+            {
+                objectName: "caddyView"
+                visible: base.v("sketchFace", false)
+                text: base.v("flat", false) ? "3D view" : "Look straight at it"
+                onClicked: base.send("view", base.v("flat", false) ? "3d" : "flat")
+            }
             Action
             {
                 visible: !base.v("sketchFace", false) && !base.v("newBody", false) && base.v("hasNode", false)
@@ -203,11 +199,55 @@ Item
                 Row
                 {
                     spacing: base.gap
+                    visible: !base.v("dims", false)
                     Label { text: "Offset X" }
                     NumField { key: "x" }
                     Label { text: "Offset Y"; width: Math.round(base.panelWidth * 0.17) }
                     NumField { key: "y" }
                 }
+                UM.Label { visible: base.v("dims", false); text: "Distance from the edges" }
+                Repeater
+                {
+                    model: ["X", "Y"]
+                    Row
+                    {
+                        spacing: base.gap
+                        visible: base.v("dims", false)
+                        Label { text: base.v("names", ["", "", "", ""])[index * 2] }
+                        NumField { key: "dimLo" + modelData }
+                        Label { text: base.v("names", ["", "", "", ""])[index * 2 + 1]; width: Math.round(base.panelWidth * 0.17) }
+                        NumField { key: "dimHi" + modelData }
+                    }
+                }
+                Row
+                {
+                    spacing: base.gap
+                    visible: base.v("ref", "") === "edge"
+                    Label { text: "Picked edge" }
+                    NumField { key: "refD" }
+                }
+                Row
+                {
+                    spacing: base.gap
+                    visible: base.v("ref", "") === "centre"
+                    Label { text: "Centre X" }
+                    NumField { key: "refX" }
+                    Label { text: "Y"; width: Math.round(base.panelWidth * 0.05) }
+                    NumField { key: "refY" }
+                }
+                Row
+                {
+                    spacing: base.gap
+                    visible: base.v("dims", false)
+                    Action
+                    {
+                        objectName: "caddyPickRef"
+                        text: base.v("ref", "") === "" ? "Measure from..." : "Measure from edges"
+                        onClicked: base.send(base.v("ref", "") === "" ? "pickRef" : "clearRef", "1")
+                    }
+                    Action { text: "Centre on face"; objectName: "caddyMiddle"; onClicked: base.send("middle", "1") }
+                }
+                Tick { key: "toCentre"; text: "Measure to the middle of the shape"; visible: base.v("dims", false) }
                 Row
                 {
                     spacing: base.gap
@@ -243,19 +283,6 @@ Item
                     visible: base.v("onPart", false) && base.v("add", false) && !base.v("fuse", false)
                     text: "Fuse gives a stronger joint than a live added volume."
                 }
-                Row
-                {
-                    spacing: base.gap
-                    Cura.PrimaryButton
-                    {
-                        objectName: "caddyApply"
-                        height: UM.Theme.getSize("setting_control").height + base.gap
-                        visible: !base.v("editing", false) || base.v("fuse", false)
-                        text: "Apply"
-                        onClicked: base.send("apply", "1")
-                    }
-                    Action { text: "Cancel"; visible: !base.v("editing", false); onClicked: base.send("cancel", "1") }
-                }
             }
             Action
             {
@@ -280,18 +307,6 @@ Item
                 NumField { key: "dist"; visible: !base.v("cylinder", false) }
                 Label { text: base.v("cylinder", false) ? "mm" : "mm (- pushes in)"; width: base.fieldWidth * 1.4 }
             }
-            Row
-            {
-                spacing: base.gap
-                Cura.PrimaryButton
-                {
-                    objectName: "caddyApplyPush"
-                    height: UM.Theme.getSize("setting_control").height + base.gap
-                    text: "Apply"
-                    onClicked: base.send("apply", "1")
-                }
-                Action { text: "Cancel"; onClicked: base.send("cancel", "1") }
-            }
         }
 
         // ------------------------------------------------------------ edge
@@ -313,19 +328,6 @@ Item
                 NumField { key: "size" }
             }
             Tick { key: "whole"; text: "Whole loop round the face" }
-            Row
-            {
-                visible: base.v("edge", false)
-                spacing: base.gap
-                Cura.PrimaryButton
-                {
-                    objectName: "caddyApplyEdge"
-                    height: UM.Theme.getSize("setting_control").height + base.gap
-                    text: "Apply"
-                    onClicked: base.send("apply", "1")
-                }
-                Action { text: "Cancel"; onClicked: base.send("cancel", "1") }
-            }
         }
 
         // ------------------------------------------------------------ plane: view and cut
@@ -366,14 +368,6 @@ Item
                 Choice { key: "keep"; value: "shown"; text: "Shown side" }
             }
             Tick { key: "lay"; text: "Lay the cut face on the plate"; visible: !base.v("preview", false) }
-            Cura.PrimaryButton
-            {
-                objectName: "caddyApplyPlane"
-                visible: !base.v("preview", false)
-                height: UM.Theme.getSize("setting_control").height + base.gap
-                text: "Cut here"
-                onClicked: base.send("apply", "1")
-            }
         }
 
         Tick
@@ -405,6 +399,37 @@ Item
             visible: text !== "" && base.mode !== "resize"
             color: UM.Theme.getColor("error")
             text: base.v("noSolid", "")
+        }
+        Rectangle { width: parent.width; height: 1; color: UM.Theme.getColor("lining") }
+        Row
+        {
+            spacing: UM.Theme.getSize("default_margin").width
+            Label { text: "STEP detail" }
+            Choice { key: "stepDetail"; value: "normal"; text: "Normal" }
+            Choice { key: "stepDetail"; value: "fine"; text: "Fine" }
+        }
+        Tick { key: "notes"; text: "Keep CAD notes in 3MF files"; objectName: "caddyNotes" }
+        Label
+        {
+            width: parent.width
+            wrapMode: Text.WordWrap
+            visible: base.v("notes", false) && base.v("notesText", "") !== ""
+            text: base.v("notesText", "")
+            objectName: "caddyNotesText"
+        }
+        Action
+        {
+            objectName: "caddyRevive"
+            visible: base.v("live", 0) > 0
+            text: "Make " + base.v("live", 0) + (base.v("live", 0) === 1 ? " sketch" : " sketches") + " editable again"
+            onClicked: base.send("revive", "1")
+        }
+        Action
+        {
+            objectName: "caddyExport"
+            visible: base.v("hasNode", false)
+            text: "Export 3MF for any slicer..."
+            onClicked: base.send("export3mf", "1")
         }
     }
 }

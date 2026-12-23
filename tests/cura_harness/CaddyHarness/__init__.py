@@ -12,7 +12,7 @@ import traceback
 import numpy
 
 from PyQt6.QtCore import QCoreApplication, QEvent, QPointF, Qt, QTimer, QUrl
-from PyQt6.QtGui import QKeyEvent, QMouseEvent
+from PyQt6.QtGui import QColor, QKeyEvent, QMouseEvent, QPainter
 
 from UM.Extension import Extension
 from UM.Logger import Logger
@@ -29,6 +29,7 @@ class CaddyHarness(Extension):
     def __init__(self):
         super().__init__()
         self.out = os.environ.get("CC_HARNESS_OUT", "")
+        self.target = None
         if not self.out:
             return
         self.app = CuraApplication.getInstance()
@@ -64,6 +65,8 @@ class CaddyHarness(Extension):
         win = self.app.getMainWindow()
         win.setWidth(1400)
         win.setHeight(900)
+        # the older checks draw from one fixed view; the "view" ones test the turning
+        self.app.getPreferences().setValue("cura_caddy/turn", os.environ.get("CC_HARNESS_STEPS") == "view")
         import importlib
         name = os.environ.get("CC_HARNESS_STEPS", "steps")
         self.gen = importlib.import_module("." + name, __package__).run(self)
@@ -89,6 +92,25 @@ class CaddyHarness(Extension):
         QTimer.singleShot(500, lambda: os._exit(0))
 
     # ------------------------------------------------------------ Cura helpers
+    def panel(self):
+        """Cura Caddy's own window."""
+        tool = self.app.getController().getTool("CuraCaddy")
+        return tool._panel.window() if tool is not None else None
+
+    def grab(self, name):
+        """Both windows in one picture, as they lie on the screen."""
+        main, img = self.app.getMainWindow(), self.app.getMainWindow().grabWindow()
+        win = self.panel()
+        if win is not None and win.isVisible():
+            painter = QPainter(img)
+            x, y = win.x() - main.x(), win.y() - main.y()
+            painter.fillRect(x - 1, y - 23, win.width() + 2, win.height() + 24, QColor(70, 75, 90))
+            painter.setPen(QColor(255, 255, 255))
+            painter.drawText(x + 10, y - 7, win.title())
+            painter.drawImage(x, y, win.grabWindow())
+            painter.end()
+        img.save(os.path.join(self.out, name + ".png"))
+
     def shot(self, name):
         for m in list(self.app.getVisibleMessages()):
             m.hide()
@@ -96,8 +118,17 @@ class CaddyHarness(Extension):
         for _ in range(30):               # let messages and tooltips fade
             QCoreApplication.processEvents()
             time.sleep(0.02)
-        img = self.app.getMainWindow().grabWindow()
-        img.save(os.path.join(self.out, name + ".png"))
+        self.grab(name)
+
+    def shot_here(self, name, at):
+        """Screenshot with the mouse left on a scene point."""
+        for m in list(self.app.getVisibleMessages()):
+            m.hide()
+        self.mouse(QEvent.Type.MouseMove, self.pixel(at), Qt.MouseButton.NoButton)
+        for _ in range(30):
+            QCoreApplication.processEvents()
+            time.sleep(0.02)
+        self.grab(name)
 
     def camera(self, pos=(170, 190, 230), at=(0, 8, 0)):
         cam = self.app.getController().getScene().getActiveCamera()
@@ -115,7 +146,7 @@ class CaddyHarness(Extension):
         return QPointF((c[0] + 1) / 2 * cam.getViewportWidth(), (1 - c[1]) / 2 * cam.getViewportHeight())
 
     def mouse(self, kind, p, buttons):
-        win = self.app.getMainWindow()
+        win = self.target or self.app.getMainWindow()
         p = QPointF(p.toPoint())
         button = LEFT if kind != QEvent.Type.MouseMove else Qt.MouseButton.NoButton
         QCoreApplication.sendEvent(win, QMouseEvent(kind, p, QPointF(win.mapToGlobal(p.toPoint())),
@@ -153,7 +184,11 @@ class CaddyHarness(Extension):
         QCoreApplication.sendEvent(win, QKeyEvent(QEvent.Type.KeyRelease, key, NOMOD))
 
     def items(self, item=None):
-        item = item or self.app.getMainWindow().contentItem()
+        if item is None:
+            for win in (self.app.getMainWindow(), self.panel()):
+                if win is not None and win.isVisible():
+                    yield from self.items(win.contentItem())
+            return
         yield item
         for child in item.childItems():
             yield from self.items(child)
@@ -166,8 +201,12 @@ class CaddyHarness(Extension):
 
     def clickItem(self, it):
         p = it.mapToScene(QPointF(it.width() / 2, it.height() / 2))
-        self.press(p)
-        self.release(p)
+        self.target = it.window()
+        try:
+            self.press(p)
+            self.release(p)
+        finally:
+            self.target = None
 
     def nodes(self):
         root = self.app.getController().getScene().getRoot()

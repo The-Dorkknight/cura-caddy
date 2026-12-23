@@ -25,6 +25,7 @@ REPO = "https://github.com/The-Dorkknight/cura-caddy"
 BUILD_DATE = "2026-12-22"
 ACCENT = "#1f6feb"
 CHAPTERS = [("README.md", "README"), ("HOW_IT_WORKS.md", "How it works"),
+            ("CAD_NOTES.md", "CAD notes in 3MF files"),
             ("research/RESEARCH.md", "Research notes"), ("CHANGELOG.md", "Changelog"),
             ("THIRD_PARTY.md", "Third-party parts"), ("LICENSE.md", "Licence")]
 
@@ -44,10 +45,10 @@ def small_image(src, tmp):
         im = bg
     else:
         im = im.convert("RGB")
-    if im.width > 1000:
-        im = im.resize((1000, int(im.height * 1000 / im.width)))
+    if im.width > 900:
+        im = im.resize((900, int(im.height * 900 / im.width)))
     out = os.path.join(tmp, "%d.jpg" % len(os.listdir(tmp)))
-    im.save(out, "JPEG", quality=72, progressive=True)
+    im.save(out, "JPEG", quality=66, progressive=True)
     return "file://" + out
 
 
