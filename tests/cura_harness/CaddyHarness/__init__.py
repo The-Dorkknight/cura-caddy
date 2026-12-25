@@ -153,6 +153,12 @@ class CaddyHarness(Extension):
                                                     button, buttons, NOMOD))
 
     def press(self, p):
+        over = list(self.app.getVisibleMessages())          # a pop-up over the part would catch the click
+        for m in over:
+            m.hide()
+        for _ in range(40 if over else 0):                  # they fade
+            QCoreApplication.processEvents()
+            time.sleep(0.02)
         self.mouse(QEvent.Type.MouseMove, p, Qt.MouseButton.NoButton)
         self.mouse(QEvent.Type.MouseButtonPress, p, LEFT)
 

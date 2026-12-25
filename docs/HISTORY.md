@@ -132,6 +132,23 @@ Biggest code files:
 - `plugin/CuraCaddy/CaddyScene.py` +22 / -2
 - `plugin/CuraCaddy/CaddyPanel.qml` +9 / -1
 
+## v0.6.1-wip (2026-12-24)
+
+56 files, +802 / -55 lines.
+
+Biggest code files:
+
+- `plugin/CuraCaddy/CaddyTool.py` +206 / -30
+- `tests/cura_harness/CaddyHarness/draw.py` +186 / -0
+- `tests/cura_harness/CaddyHarness/stuck.py` +153 / -0
+- `tests/cura_harness/CaddyHarness/bodies.py` +97 / -0
+- `plugin/CuraCaddy/CaddyPanel.qml` +46 / -3
+- `plugin/CuraCaddy/CaddyWindow.py` +36 / -1
+- `plugin/CuraCaddy/CaddyScene.py` +9 / -4
+- `plugin/CuraCaddy/CaddyWindow.qml` +7 / -4
+- `tests/smoke_cura.py` +6 / -1
+- `plugin/CuraCaddy/CaddyExtension.py` +7 / -0
+
 ## v0.1.0-wip (2026-12-22)
 
 78 files, +6787 / -0 lines.

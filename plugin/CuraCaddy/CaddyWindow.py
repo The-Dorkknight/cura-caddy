@@ -7,7 +7,7 @@ What is on show depends on the mode, so it reads the tool's state instead of a f
 """
 import os
 
-from PyQt6.QtCore import pyqtProperty, pyqtSignal, pyqtSlot
+from PyQt6.QtCore import QEvent, Qt, QTimer, pyqtProperty, pyqtSignal, pyqtSlot
 
 from UM.Application import Application
 from UM.Logger import Logger
@@ -17,6 +17,7 @@ from .ControlPanel import ControlPanel
 
 
 class CaddyWindow(ControlPanel):
+    focusWanted = pyqtSignal(str)
     stateChanged = pyqtSignal()          # PyQt refuses a base class signal in a subclass property
 
     def __init__(self, tool, version):
@@ -38,6 +39,40 @@ class CaddyWindow(ControlPanel):
             self._tool.command(text)
         except Exception:
             Logger.logException("e", "Cura Caddy: panel command %s failed", text)
+
+    @pyqtSlot()
+    def closed(self):
+        QTimer.singleShot(0, self._tool.windowClosed)
+
+    @pyqtSlot(int, result=bool)
+    def key(self, key):
+        try:
+            return bool(self._tool.key(key))
+        except Exception:
+            Logger.logException("e", "Cura Caddy: a key failed")
+            return False
+
+    def eventFilter(self, target, event):
+        """Tab and E before Cura uses them (E is its support blocker), but only for a finished sketch."""
+        if event.type() in (QEvent.Type.KeyPress, QEvent.Type.ShortcutOverride) \
+                and event.key() in (Qt.Key.Key_E, Qt.Key.Key_Tab, Qt.Key.Key_Backtab) \
+                and not event.modifiers() & ~Qt.KeyboardModifier.ShiftModifier and not self._typing() and self._tool.wantsKeys():
+            if event.type() == QEvent.Type.ShortcutOverride:
+                event.accept()
+                return False
+            return self.key(event.key())
+        return super().eventFilter(target, event)
+
+    def _typing(self):
+        item = self._main.activeFocusItem() if self._main is not None else None
+        return item is not None and item.property("cursorPosition") is not None
+
+    def focusField(self, name):
+        if self._window is None or not self._window.isVisible():
+            self.show()
+        self._window.requestActivate()
+        self.changed.emit()
+        self.focusWanted.emit(name)
 
     def giveBack(self):
         if self._window is not None and self._window.isVisible():

@@ -25,6 +25,41 @@ Item
     function send(name, value) { panel.send(name + "=" + value) }
     readonly property string mode: v("mode", "resize")
 
+    function numbers(item)
+    {
+        var out = []
+        for (var i = 0; i < item.children.length; i++)
+        {
+            var c = item.children[i]
+            if (!c.visible) continue
+            if (c.isNumber === true) { if (c.enabled) out.push(c) }
+            else out = out.concat(numbers(c))
+        }
+        return out
+    }
+    // "next", "previous" or the key of a number box
+    function focusField(which)
+    {
+        var all = numbers(column), at = -1
+        for (var i = 0; i < all.length; i++) if ((which === "next" || which === "previous") ? all[i].activeFocus : which === all[i].key) at = i
+        if (all.length === 0) return
+        if (which === "next") at = (at + 1) % all.length
+        else if (which === "previous") at = at <= 0 ? all.length - 1 : at - 1
+        else if (at < 0) return
+        var f = all[at]
+        f.forceActiveFocus(Qt.TabFocusReason)
+        f.selectAll()
+        var flick = base.parent
+        while (flick && flick.contentY === undefined) flick = flick.parent
+        if (flick)
+        {
+            var y = f.mapToItem(base, 0, 0).y
+            if (y < flick.contentY) flick.contentY = y
+            else if (y + f.height > flick.contentY + flick.height) flick.contentY = y + f.height - flick.height
+        }
+    }
+    Connections { target: panel; function onFocusWanted(which) { base.focusField(which) } }
+
     component ModeButton: Cura.SecondaryButton
     {
         property string key
@@ -45,17 +80,25 @@ Item
     {
         id: field
         property string key
+        readonly property bool isNumber: true
         property real value: base.v(key, 0)
+        Keys.onTabPressed: base.focusField("next")
+        Keys.onBacktabPressed: base.focusField("previous")
+        Keys.onPressed: (event) => { if (event.key === Qt.Key_E && event.modifiers === Qt.NoModifier) { event.accepted = true; panel.send("extrude=1") } }
         width: base.fieldWidth
         height: UM.Theme.getSize("setting_control").height
         objectName: "caddy_" + key
         selectByMouse: true
-        function show() { text = String(Math.round(value * 100) / 100) }
-        onValueChanged: if (!activeFocus) show()
-        onActiveFocusChanged: if (!activeFocus) show()
+        property bool typed: false         // only what was typed here is sent: the number can change under the cursor
+        function show() { text = String(Math.round(value * 100) / 100); typed = false }
+        onTextEdited: typed = true
+        onValueChanged: if (!activeFocus || !typed) show()
+        onActiveFocusChanged: if (!activeFocus) { show(); deselect() }
         Component.onCompleted: show()
         onEditingFinished:
         {
+            if (!typed) return
+            typed = false
             var n = parseFloat(text.replace(",", "."))
             if (!isNaN(n) && Math.abs(n - value) > 0.001) base.send(key, n)
         }

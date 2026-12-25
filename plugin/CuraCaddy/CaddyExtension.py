@@ -13,6 +13,7 @@ from cura.CuraApplication import CuraApplication
 
 from . import CaddyScene as cs
 from . import geom
+from .CaddyTool import here
 from .StepReader import QUALITY_PREF
 
 
@@ -31,6 +32,9 @@ class CaddyExtension(Extension):
 
     def newBlock(self) -> None:
         """A starting body: Cura only shows tool panels once there is something on the plate."""
+        if not here():
+            self._tool.sayRestart()
+            return
         app = CuraApplication.getInstance()
         v = numpy.array([(x, y, z) for x in (-10, 10) for y in (0, 10) for z in (-10, 10)], dtype=numpy.float64)
         f = numpy.array([(0, 1, 3), (0, 3, 2), (4, 6, 7), (4, 7, 5), (0, 4, 5), (0, 5, 1),
@@ -45,6 +49,9 @@ class CaddyExtension(Extension):
         self.openTool()
 
     def openTool(self) -> None:
+        if not here():
+            self._tool.sayRestart()
+            return
         app = CuraApplication.getInstance()
         if not any(True for _ in cs.mesh_nodes()):
             self.newBlock()

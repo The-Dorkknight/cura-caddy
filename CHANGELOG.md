@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.6.1-wip (2026-12-24)
+
+From Matthew's own use in Cura 5.14 on Linux Mint.
+
+- **The cut view can be closed:** a **Close cut view** button, Esc, or closing the window. Before, only a tick box did it, and closing the window left the part cut open.
+- **No more crash report after Cura's factory reset.** The reset empties Caddy's folder while Cura still runs, and Cura then crashed on Caddy's icon or menu. Now it says to restart Cura.
+- **A finished sketch stays put:** drawing elsewhere starts nothing. Drag it to move it, drag a side or corner to size it.
+- **Tab** goes through the numbers, **E** goes to the depth (extrude).
+- **Bodies and live volumes can be drawn on:** click a face. Before, that only edited the volume itself.
+- **Fixed: extrusions could vanish in a plane cut.** What was drawn on a live volume hung under that volume, and the cut and Fuse left it out.
+- **Fixed:** a number box that still had the cursor wrote its old number back later, which could change the size of another body.
+- **Fixed:** a click just off the part's outline while editing a body deselected it and dropped the sketch.
+- **Fixed:** an edit could be refused with "the model changed" when it hadn't.
+- **Tested for real** (Linux, software graphics, simulated mouse, real key presses): 25 checks for sketching and keys in Cura 5.4, 5.8, 5.10, 5.12, 5.13 and 5.14; 30 for cutting stacked bodies in 5.4 and 5.14; 14 for getting out of the cut view, also beside Staligtights 0.6.1 in 5.14; everything older again in 5.14, the basics and more in 5.4 and 5.13. 81 unit tests.
+- **Not tested:** the exact part that lost its extrusion, real Windows, Mac, a 7th-gen i3, a print.
+
 ## 0.6.0-wip (2026-12-23)
 
 Ghost sketches, and a 3MF that opens in other slicers (both asked for by Matthew).

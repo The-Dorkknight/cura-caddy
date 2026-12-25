@@ -30,6 +30,8 @@
 - **Undo**: each action is one Cura operation holding the old and new mesh. A whole drag is one step.
 - **Big models**: over 60,000 triangles a dragged wall moves when you let go instead of live; over 300,000, Apply runs in the background.
 - Cura's scene is Y-up; the panel shows Z-up like the rest of Cura. STEP is turned the same way as STL.
+- **Cura's factory reset** empties the plug-in folder while Cura still runs. Cura then stops with a crash report on any plug-in tool with a panel, so Caddy leaves its panel out and asks for a restart.
+- **Tab and E** are taken from Cura's window only while a sketch is finished and no text box is in use. Otherwise E stays Cura's support blocker.
 - Nothing in Cura is patched.
 
 ## Testing
@@ -39,6 +41,6 @@ python3 -m pytest tests -q                         # needs numpy, manifold3d, py
 python3 tests/smoke_cura.py squashfs-root/AppRun --wheel cascadio-....whl --save-docs
 ```
 
-Add `--steps snap` for sketch snapping and distances, `--steps view` for turning to the sketch and the window, `--steps notes` for the CAD notes and the export (needs `--wheel`), `--steps ghosts` for lining up with fused sketches, `--steps prof` for timings, `--steps plane` for the section view and plane cut, `--steps deep` for project files, big models and edits in a row, and `--no-manifold` with it to see what happens when the library is missing. `python3 tests/fuzz_geom.py 600` makes random parts and random edits.
+Add `--steps snap` for sketch snapping and distances, `--steps view` for turning to the sketch and the window, `--steps notes` for the CAD notes and the export (needs `--wheel`), `--steps ghosts` for lining up with fused sketches, `--steps draw` for a finished sketch, Tab and E (real key presses, needs libXtst), `--steps bodies` for cutting stacked bodies, `--steps stuck` for getting out of the cut view and Cura's reset (add `--with <Staligtights folder>` to run beside it), `--steps prof` for timings, `--steps plane` for the section view and plane cut, `--steps deep` for project files, big models and edits in a row, and `--no-manifold` with it to see what happens when the library is missing. `python3 tests/fuzz_geom.py 600` makes random parts and random edits.
 
 The second runs a real Cura under `xvfb-run` with a throwaway HOME.

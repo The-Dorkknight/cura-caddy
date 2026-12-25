@@ -258,11 +258,16 @@ def mesh_nodes():
 def live_volumes(part):
     """Cura Caddy volumes hanging under a model.
 
-    A reopened project has lost the decorator, but keeps the name we gave the volume.
+    A reopened project has lost the decorator, but keeps the name we gave the volume. Up to 0.6.0 a volume
+    drawn on another volume hung under that one, so look under those too.
     """
-    return [c for c in part.getChildren() if c.getMeshData() is not None and (
-        c.callDecoration("getCaddyParams") is not None or (c.getName().startswith("Caddy cut") and is_cut(c))
-        or c.getName().startswith("Caddy add"))]
+    out = []
+    for c in part.getChildren():
+        if c.getMeshData() is not None and (
+                c.callDecoration("getCaddyParams") is not None or (c.getName().startswith("Caddy cut") and is_cut(c))
+                or c.getName().startswith("Caddy add")):
+            out += [c] + live_volumes(c)
+    return out
 
 
 # ---------------------------------------------------------------- notes in 3MF files

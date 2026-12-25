@@ -4,7 +4,7 @@
 
 **WORK IN PROGRESS: MANY FEATURES MAY BE BROKEN**
 
-> **Work in progress (0.6.0-wip).** Tested in real UltiMaker Cura 5.4 to 5.14 on a Linux test box with software graphics. **Nothing has been printed yet, and Windows and Mac have not been tried.**
+> **Work in progress (0.6.1-wip).** Tested in real UltiMaker Cura 5.4 to 5.14 on a Linux test box with software graphics. **Nothing has been printed yet, and Windows and Mac have not been tried.**
 >
 > Source-available, non-commercial ([PolyForm Noncommercial 1.0.0](LICENSE.md)). No warranty, no liability.
 
@@ -50,9 +50,9 @@ Cura greys the tool buttons until a model is selected. **Extensions > Cura Caddy
 | Sketch | Click a flat face: the view turns to look straight at it. Drag a shape (or click points), set depth, Cut or Add, Apply. |
 | Push/Pull | Click a face or hole, drag or type, Enter. |
 | Edge | Click near a sharp edge, choose chamfer or fillet, Apply. |
-| Plane | Drag the arrow to look inside. **Cut here** splits the part, keeping both halves or one, cut face down if you like. |
+| Plane | Drag the arrow to look inside. **Cut here** splits the part, keeping both halves or one, cut face down if you like. **Close cut view** (or Esc) makes it whole again. |
 
-Everything is in one **control panel window**. Move it, resize it, or close it and carry on; it comes back where you left it. Open it with the tool's icon or **Extensions > Cura Caddy > Control panel**. **Enter** applies, **Esc** cancels.
+Everything is in one **control panel window**. Move it, resize it, or close it and carry on; it comes back where you left it. Open it with the tool's icon or **Extensions > Cura Caddy > Control panel**. **Enter** applies, **Esc** cancels. Closing the window also closes a cut view.
 
 ### Sketching flat
 
@@ -61,6 +61,16 @@ Everything is in one **control panel window**. Move it, resize it, or close it a
 - **3D view** swings back so you can see and drag the depth. **Look straight at it** returns. You can also orbit by hand at any time.
 - After Apply or Cancel the view goes back to where it was, unless you turned it yourself.
 - Prefer it the old way? Untick **Turn to face the sketch**.
+
+### Changing a finished sketch
+
+- Once a shape is drawn, nothing new starts by accident. **Drag the shape** to move it, **drag a side or corner** to size it (circles by their rim).
+- **Tab** goes to the next number, Shift+Tab back.
+- **E** for extrude: the view tips up and the depth is ready to type. **Enter** applies.
+- **Esc** drops the sketch. **Apply** finishes it; then you can draw the next one.
+- Select a body or volume you made to change it again. **Click a face of it** (without dragging) to draw on that face instead.
+
+![A finished sketch, sized by its corners](docs/images/draw_finished.webp)
 
 ### Placing a sketch
 
@@ -74,7 +84,7 @@ Everything is in one **control panel window**. Move it, resize it, or close it a
 
 ![Placed 12.5 mm from the centre of a hole](docs/images/snap_from_hole.webp)
 
-**Section view** stays on in the other modes, so you can click a hole from the inside. Slice, open **Preview** with the model selected, and the same plane cuts the layers open: walls, infill and support. It never changes the print.
+**Section view** stays on in the other modes, so you can click a hole from the inside. **Close cut view**, **Esc** or closing the window ends it. Slice, open **Preview** with the model selected, and the same plane cuts the layers open: walls, infill and support. It never changes the print.
 
 **Live volume** (default) stays a separate see-through shape you can select and change; Cura's slicer does the cutting. **Fuse** / **FUSE ALL** makes it part of the model. Added material bonds better when fused. Ctrl+Z undoes everything.
 
@@ -107,6 +117,7 @@ Cura without Caddy opens these files as usual, and keeps the notes if it saves t
 
 - Section view in Preview needs a sliced model. It doesn't work on a G-code file you open, because Cura hides its tools then.
 - Splitting in two needs a watertight model. If it isn't, you can still look inside, or cut one side away as a live volume.
+- Plane cuts the selected part and its Caddy volumes. Meshes other plug-ins put in it, such as Staligtights tubes, stay where they were: remove them, cut, and add them again. To see them, slice and use Plane in Preview.
 - Halves come out plain: no pins or dovetails to line them up yet.
 - After reopening a 3MF, fused edits are listed but can't be undone. Volumes you haven't fused can still be edited.
 - A Cura project shows live cuts as extra solids in other slicers. Use **Export 3MF for any slicer...** for those.

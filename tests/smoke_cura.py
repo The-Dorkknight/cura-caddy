@@ -26,7 +26,8 @@ def main():
     ap.add_argument("--wheel", help="local cascadio wheel, used as the download source (tests STEP opening)")
     ap.add_argument("--out", default=os.path.join(tempfile.gettempdir(), "cura_caddy_smoke"))
     ap.add_argument("--save-docs", action="store_true", help="copy screenshots to docs/images")
-    ap.add_argument("--steps", choices=["steps", "deep", "plane", "snap", "view", "notes", "ghosts", "prof"], default="steps", help="deep: project files, big model; plane: section view and cut; snap: sketch snapping and distances; view: turning to the sketch, and the window; notes: CAD notes in 3MF files (needs --wheel); ghosts: lining up with fused sketches; prof: timings")
+    ap.add_argument("--steps", choices=["steps", "deep", "plane", "snap", "view", "notes", "ghosts", "stuck", "bodies", "draw", "prof"], default="steps", help="deep: project files, big model; plane: section view and cut; snap: sketch snapping and distances; view: turning to the sketch, and the window; notes: CAD notes in 3MF files (needs --wheel); ghosts: lining up with fused sketches; draw: a finished sketch, Tab and E; bodies: cutting stacked bodies; stuck: getting out of the section view, and Cura's reset; prof: timings")
+    ap.add_argument("--with", dest="other", help="another plug-in's folder (e.g. Staligtights) to install as well")
     ap.add_argument("--no-manifold", action="store_true", help="with --steps deep: remove the bundled library first")
     a = ap.parse_args()
     out = os.path.abspath(a.out)
@@ -44,6 +45,10 @@ def main():
     subprocess.run([sys.executable, os.path.join(ROOT, "install.py"), "--install"], env=env, check=True)
     shutil.copytree(os.path.join(HERE, "cura_harness", "CaddyHarness"),
                     os.path.join(data, "plugins", "CaddyHarness"), ignore=shutil.ignore_patterns("__pycache__"))
+    if a.other:
+        name = os.path.basename(os.path.abspath(a.other))
+        shutil.copytree(a.other, os.path.join(data, "plugins", name, name))
+        env["CC_HARNESS_WITH"] = name
     env["CC_HARNESS_STEPS"] = a.steps
     if a.no_manifold:
         env["CC_NO_MANIFOLD"] = "1"

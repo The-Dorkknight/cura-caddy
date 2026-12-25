@@ -11,7 +11,7 @@ from PIL import Image
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # picture, caption (7 words at most), text, crop as fractions of the screenshot
 PART = (0.335, 0.20, 0.835, 0.76)
-PAGES = [("artwork.webp", "Cura Caddy: CAD inside Cura", "Fix a part without leaving the slicer. Version 0.6.0, work in progress. Nothing has been printed yet.", PART),
+PAGES = [("artwork.webp", "Cura Caddy: CAD inside Cura", "Fix a part without leaving the slicer. Version 0.6.1, work in progress. Nothing has been printed yet.", PART),
          ("resize.webp", "Drag one wall. Only that moves", "Cura's Scale works from the middle, so the far wall moves too. Here it stays put.", PART),
          ("resize_stretch.webp", "Stretch it. Holes stay round", "Only the plain middle section gets longer. Holes and ends keep their size.", PART),
          ("view_flat_sketch.webp", "It turns to face your sketch", "Click a face and draw on it flat, with the sizes written on the shape. Then set the depth.", PART),

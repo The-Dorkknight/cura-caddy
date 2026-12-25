@@ -1,3 +1,5 @@
-- Fused sketches stay as faint outlines that new sketches snap to, from either side of the part.
-- New sketches also line up with round holes and posts anywhere in the part.
-- Export 3MF for any slicer: opens as one clean solid in PrusaSlicer, OrcaSlicer and Bambu Studio, and can be taken apart again in Cura.
+- A Close cut view button; Esc or closing the window also ends the cut view.
+- A finished sketch stays put: drag to move it, drag a side or corner to size it. Tab for the next number, E to extrude.
+- Click a face of a body you made to draw on it.
+- Fixed: extrusions drawn on a live volume could vanish in a plane cut.
+- Fixed: a crash report after Cura's factory reset.

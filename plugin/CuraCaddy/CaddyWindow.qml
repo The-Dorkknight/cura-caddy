@@ -26,7 +26,7 @@ Window
     onYChanged: settle.restart()
     onWidthChanged: settle.restart()
     onHeightChanged: settle.restart()
-    onClosing: { keys.forceActiveFocus(); panel.remember() }
+    onClosing: { keys.forceActiveFocus(); panel.remember(); panel.closed() }
     Timer { id: settle; interval: 400; onTriggered: panel.remember() }
 
     Item
@@ -38,6 +38,9 @@ Window
         Keys.onEscapePressed: panel.send("cancel=1")
         Keys.onReturnPressed: panel.send("enter=1")
         Keys.onEnterPressed: panel.send("enter=1")
+        Keys.onPressed: (event) => { if (event.modifiers === Qt.NoModifier || event.modifiers === Qt.ShiftModifier) event.accepted = panel.key(event.key) }
+        Keys.onTabPressed: (event) => { event.accepted = panel.key(Qt.Key_Tab) }
+        Keys.onBacktabPressed: (event) => { event.accepted = panel.key(Qt.Key_Backtab) }
 
         ScrollView
         {
@@ -62,7 +65,7 @@ Window
             Row
             {
                 spacing: win.gap
-                visible: panel.caddy.apply !== undefined && panel.caddy.apply !== "" || panel.caddy.canCancel === true
+                visible: panel.caddy.apply !== undefined && panel.caddy.apply !== "" || (panel.caddy.cancel || "") !== ""
                 Cura.PrimaryButton
                 {
                     objectName: "caddyApply"
@@ -73,8 +76,8 @@ Window
                 Cura.SecondaryButton
                 {
                     objectName: "caddyCancel"
-                    visible: panel.caddy.canCancel === true
-                    text: "Cancel"
+                    visible: (panel.caddy.cancel || "") !== ""
+                    text: panel.caddy.cancel || ""
                     onClicked: panel.send("cancel=1")
                 }
             }

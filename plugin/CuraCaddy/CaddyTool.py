@@ -66,6 +66,11 @@ def _version():
         return "?"
 
 
+def here():
+    """Whether our own files are still on the disk."""
+    return os.path.isfile(os.path.abspath(__file__))
+
+
 class CaddyTool(Tool):
     def __init__(self) -> None:
         super().__init__()
@@ -292,7 +297,14 @@ class CaddyTool(Tool):
 
     # ================================================================ state for the panel
     def openPanel(self):
-        self._panel.show()
+        if here():
+            self._panel.show()
+        else:
+            self.sayRestart()
+
+    def sayRestart(self):
+        self._message("Cura has emptied its plug-in folder (a reset does that), so Cura Caddy can't open. "
+                      "Restart Cura, then install Cura Caddy again if it is no longer there.")
 
     def getToolHint(self):
         return self._tool_hint
@@ -362,8 +374,9 @@ class CaddyTool(Tool):
         ready = {"sketch": st["sketch"] and (not st["editing"] or st["fuse"]), "pushpull": st["pick"], "edge": st["edge"],
                  "plane": st["plane"] and not st["preview"]}.get(m, False)
         st["apply"] = ("Cut here" if m == "plane" else "Apply") if ready else ""
-        st["canCancel"] = m == "sketch" and (st["sketchFace"] and not st["editing"] or st["newBody"]) \
+        started = m == "sketch" and (st["sketchFace"] and not st["editing"] or st["newBody"]) \
             or m == "pushpull" and st["pick"] or m == "edge" and st["edge"]
+        st["cancel"] = "Cancel" if started else ("Close cut view" if st["sectionOn"] or m == "plane" and st["plane"] else "")
         st["hint"] = self._hint(st)
         return st
 
@@ -377,7 +390,7 @@ class CaddyTool(Tool):
             if st["pickRef"]:
                 return "Click an edge or a hole to measure from."
             if st["editing"]:
-                return "Editing a volume: change the numbers or drag the depth arrow."
+                return "Drag the shape to move it, its edge to size it, or press E and type a depth. Click a face to draw on it."
             if not st["sketchFace"]:
                 if st["newBody"]:
                     return "Draw on the build plate."
@@ -388,8 +401,8 @@ class CaddyTool(Tool):
             if not st["sketch"]:
                 return "Drag on the face to draw the shape. It snaps to edges and centres; Shift turns that off."
             if st["flat"]:
-                return "Drag the shape to move it, or type distances and depth. 3D view shows the depth. Then Apply (or Enter)."
-            return "Drag the shape to move it, or type distances. Then press Apply (or Enter)."
+                return "Drag the shape to move it, its edge to size it. Tab: next number. E: extrude. Enter: apply."
+            return "Type a depth or drag the arrow, then Enter. Tab: next number. Drag the shape or its edge to change it."
         if m == "pushpull":
             if not st["pick"]:
                 return "Click a face, a hole or a round post." if st["hasNode"] else "Click a model to select it."
@@ -435,6 +448,7 @@ class CaddyTool(Tool):
         if hit is None or hit[0] is not data or hit[1] != m:
             v, f = cs.world_mesh(node)
             hit = (data, m, geom.Topo(v, f))
+            hit[2].source = (data, m)
             if len(self._cache) > 6:
                 self._cache.clear()
             self._cache[id(node)] = hit
@@ -479,6 +493,14 @@ class CaddyTool(Tool):
         return round(value / s) * s
 
     # ================================================================ events
+    def getMetaData(self):
+        """Without our folder (Cura's factory reset empties it while Cura still runs) Cura stops with a crash
+        report when it looks up the tool's panel, so leave the panel out."""
+        data = super().getMetaData()
+        if here():
+            return data
+        return {k: v for k, v in data.items() if k != "tool_panel"}
+
     def event(self, event):
         """Never raises: an error while Cura switches tools leaves every tool's panel stuck until a restart."""
         try:
@@ -529,6 +551,7 @@ class CaddyTool(Tool):
             start, self._press_at = self._press_at, None
             try:
                 if self._drag is not None:
+                    self._drag["click"] = (event.x, event.y)
                     self._pending_move = (event.x, event.y)
                     self._flushMove()
                     self._finishDrag()
@@ -536,6 +559,9 @@ class CaddyTool(Tool):
                 moved = start is not None and abs(start[0] - event.x) + abs(start[1] - event.y) > 0.01
                 if not moved and not self._busy and self._mode in ("pushpull", "edge", "plane"):
                     self._pick(event.x, event.y)
+                elif not moved and not self._busy and self._mode == "sketch" and self._sk is not None \
+                        and self._sk["editing"] is not None and not self._pick_ref and self._picked(event.x, event.y) in (None, CaddyHandle.ExtraWidgets.Canvas):
+                    self._drawOnVolume(event.x, event.y)
             except geom.GeomError as exc:
                 self._drag = None
                 self._fail(exc.args[0])
@@ -552,7 +578,10 @@ class CaddyTool(Tool):
         self._app.getOutputDeviceManager().writeStarted.connect(self._onWrite)
         self._error = self._note = ""
         QTimer.singleShot(0, self._onSelection)
-        self._panel.showSoon()
+        if here():
+            self._panel.showSoon()
+        else:
+            self.sayRestart()
 
     def _deactivate(self):
         if not self._active:
@@ -760,7 +789,7 @@ class CaddyTool(Tool):
         self._pending_move = None
         self._last_move = time.monotonic()
         try:
-            {"resize": self._moveResize, "draw": self._moveDraw, "depth": self._moveDepth, "move": self._moveShape,
+            {"resize": self._moveResize, "draw": self._moveDraw, "depth": self._moveDepth, "move": self._moveShape, "size": self._moveSize,
              "pushpull": self._movePushPull, "plane": self._movePlane}[self._drag["type"]](x, y)
         except geom.GeomError as exc:
             self._error = exc.args[0]
@@ -778,9 +807,11 @@ class CaddyTool(Tool):
                 self.operationStopped.emit(self)
         elif drag["type"] == "draw":
             self._endDraw(drag)
-        elif (drag["type"] == "depth" or drag["type"] == "move" and drag["moved"]) \
-                and self._sk and self._sk["editing"] is not None:
-            self._updateVolume()
+        elif drag["type"] in ("depth", "move", "size") and self._sk and self._sk["editing"] is not None:
+            if drag.get("moved", True):
+                self._updateVolume()
+            else:                                   # a plain click on the volume: draw on that face of it
+                self._drawOnVolume(*drag["click"])
         self._changed()
 
     def _abortDrag(self):
@@ -792,6 +823,8 @@ class CaddyTool(Tool):
             self.operationStopped.emit(self)
         elif drag["type"] == "move" and self._sk is not None:
             self._sk["x"], self._sk["y"] = drag["at"]
+        elif drag["type"] == "size" and self._sk is not None:
+            self._sk.update(zip(("x", "y", "w", "h"), drag["box"]))
         self._tool_hint = ""
         self._mark = None
 
@@ -1014,7 +1047,7 @@ class CaddyTool(Tool):
                     features.add_centre(frame.to2d(axis)[0], r, "centre of a round part")
         return {"frame": frame, "part": part, "region": region, "features": features, "ref": None,
                 "w": 0.0, "h": 0.0, "x": 0.0, "y": 0.0, "points": [], "base": None, "valid": False,
-                "editing": None, "op": "cut" if part is not None else "join"}
+                "editing": None, "on": None, "op": "cut" if part is not None else "join"}
 
     @staticmethod
     def _rounds(topo, n):
@@ -1105,8 +1138,12 @@ class CaddyTool(Tool):
 
     def _overPart(self):
         node = self._selected()
-        return not self._new_body and node is not None and node.getMeshData() is not None \
-            and node.callDecoration("getCaddyParams") is None
+        return not self._new_body and node is not None and node.getMeshData() is not None
+
+    def _onVolume(self):
+        """The live volume whose face is being drawn on, if it is not the part itself."""
+        node = self._selected()
+        return node if node is not self._part() else None
 
     def _moveHover(self, x, y):
         """No button down: show what a click would snap to."""
@@ -1134,7 +1171,7 @@ class CaddyTool(Tool):
                     frame, region, p = got
                     h = self._hover
                     if h is None or h["region"].topo is not region.topo or h["region"].tris[0] != region.tris[0]:
-                        self._hover = h = self._newSketch(frame, self._selected(), region)
+                        self._hover = h = self._newSketch(frame, self._part(), region)
                     self._uv(h, p)
         except geom.GeomError:
             self._hover = None
@@ -1161,11 +1198,20 @@ class CaddyTool(Tool):
             sk["ref"], self._pick_ref = got, False
             self._changed()
             return True
-        if sk is not None and sk["valid"]:
+        if sk is not None and sk["valid"]:          # finished: it can be moved and sized, nothing new starts
+            grip = self._gripAt(sk, x, y)
             uv = self._inShape(sk, x, y)
-            if uv is not None:                      # drag the shape itself to move it
+            if grip is not None:
+                self._drag = {"type": "size", "grip": grip, "box": (sk["x"], sk["y"], sk["w"], sk["h"]), "moved": False,
+                              "from": sk["frame"].to2d(self._planeHit(x, y, sk["frame"]))[0]}
+            elif uv is not None:
                 self._drag = {"type": "move", "from": uv, "at": numpy.array((sk["x"], sk["y"])), "moved": False}
-                return True
+            elif sk["editing"] is None:
+                self._note = "Apply this sketch or press Esc before you draw the next one."
+                self._changed()
+            else:
+                return self._picked(x, y) is not None or self._hit(self._topo(sk["editing"]), x, y) is not None
+            return True
         if sk is not None and sk["editing"] is not None:
             return self._picked(x, y) is not None
         if sk is not None and self._opts["shape"] == "poly" and sk["points"] and not sk["valid"]:
@@ -1173,13 +1219,26 @@ class CaddyTool(Tool):
             if p is not None:
                 self._polyPoint(p)
             return True
+        return self._startSketch(x, y)
+
+    def _drawOnVolume(self, x, y):
+        """Leave the sketch of a finished volume and start a new one on the face that was clicked."""
+        if self._faceAt(x, y) is None:
+            return
+        self._sk = None
+        self._opts.update({"through": False, "toCentre": None})
+        self._startSketch(x, y, draw=False)
+
+    def _startSketch(self, x, y, draw=True):
+        """A new sketch on the face under the mouse, or on the build plate. draw: the button is still down."""
+        sk = self._sk
         frame = region = part = None
         node = self._selected()
         if not self._new_body and node is not None and node.getMeshData() is not None:
             got = self._faceAt(x, y)
             if got is not None:
                 frame, region, point = got
-                part = node
+                part = self._part()
         if frame is None:
             if sk is not None:                      # carry on in the same drawing plane
                 point = self._planeHit(x, y, sk["frame"])
@@ -1196,6 +1255,7 @@ class CaddyTool(Tool):
         same = sk is not None and sk["part"] is part and numpy.allclose(sk["frame"].n, frame.n) \
             and abs(float((sk["frame"].o - frame.o) @ frame.n)) < 1e-3
         new = self._newSketch(frame, part, region)
+        new["on"] = (self._onVolume() if region is not None else sk["on"] if sk is not None else None)
         if same:
             new["op"] = sk["op"]
             if numpy.allclose(sk["frame"].o, frame.o) and numpy.allclose(sk["frame"].x, frame.x):
@@ -1207,12 +1267,63 @@ class CaddyTool(Tool):
             self._turnTo(new, point)                # this click only chose the face; draw on it next
             self._changed()
             return True
+        if not draw:
+            self._changed()
+            return True
         if self._opts["shape"] == "poly":
             self._polyPoint(point)
         else:
             self._drag = {"type": "draw", "a": self._uv(new, point)}
         self._changed()
         return True
+
+    def _gripAt(self, sk, x, y):
+        """Which side or corner of a finished shape is under the mouse: (-1/0/1, -1/0/1), "round", or None."""
+        p = self._planeHit(x, y, sk["frame"])
+        if p is None or self._ray(x, y)[1] @ sk["frame"].n >= 0:
+            return None
+        d = sk["frame"].to2d(p)[0] - (sk["x"], sk["y"])
+        half = numpy.array((sk["w"], sk["h"])) / 2
+        reach = 2.5 * self._handle.unitSize()
+        inner = numpy.minimum(reach, half * 0.4)            # a small shape keeps a middle to move it by
+        if self._opts["shape"] in ("circle", "hex"):
+            off = float(numpy.linalg.norm(d)) - half[0]
+            return "round" if -inner[0] <= off <= reach else None
+        off = numpy.abs(d) - half
+        if (off > reach).any() or (off < -inner).all():
+            return None
+        return tuple(int(numpy.sign(d[i])) if off[i] >= -inner[i] else 0 for i in (0, 1))
+
+    def _moveSize(self, x, y):
+        """Drag a side or corner: the opposite one stays where it is. Circles and hexagons keep their middle."""
+        sk, d = self._sk, self._drag
+        p = self._planeHit(x, y, sk["frame"])
+        if p is None:
+            return
+        uv = sk["frame"].to2d(p)[0]
+        if not d["moved"] and numpy.linalg.norm(uv - d["from"]) < 1.5 * self._handle.unitSize():
+            return
+        d["moved"] = True
+        cx, cy, w, h = d["box"]
+        if d["grip"] == "round":
+            c = numpy.array((cx, cy))
+            far = float(numpy.linalg.norm(uv - c))
+            size = max(self._snap(2 * far), self._step())
+            self._mark = None
+            if self._snapOn() and self._opts["shape"] == "circle":
+                size = self._snapRadius(sk, c, far, size)
+            sk["w"] = sk["h"] = size
+        else:
+            at = self._uv(sk, p)
+            for i, (c, size, key, side) in enumerate(((cx, w, "x", "w"), (cy, h, "y", "h"))):
+                way = d["grip"][i]
+                if way:
+                    fixed = c - way * size / 2
+                    new = max(way * (at[i] - fixed), 0.2)
+                    sk[side], sk[key] = new, fixed + way * new / 2
+        self._tool_hint = "%s x %s mm" % (_fmt(sk["w"]), _fmt(sk["h"])) if d["grip"] != "round" else "\u00d8 %s mm" % _fmt(sk["w"])
+        if self._mark:
+            self._tool_hint += ", " + self._mark["text"]
 
     def _moveDraw(self, x, y):
         sk, a = self._sk, self._drag["a"]
@@ -1540,6 +1651,31 @@ class CaddyTool(Tool):
         else:
             self.apply()
 
+    def wantsKeys(self):
+        return self._active and self._mode == "sketch" and self._sk is not None and self._sk["valid"] and self._drag is None
+
+    def key(self, key):
+        """Tab and E while a sketch is finished; True if it was for us."""
+        if not self.wantsKeys():
+            return False
+        if key == Qt.Key.Key_E:
+            self.extrude()
+        elif key in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab):
+            self._panel.focusField("next" if key == Qt.Key.Key_Tab else "previous")
+        else:
+            return False
+        return True
+
+    def extrude(self):
+        """E: tip the view so the depth can be seen, and type it. Enter applies."""
+        if self._sk is None or not self._sk["valid"]:
+            return
+        if self._handle.faceOn(self._sk["frame"].n):
+            self.command("view=3d")
+        self._opts["through"] = False
+        self._changed()
+        self._panel.focusField("depth")
+
     def cancel(self):
         if self._drag is not None:
             self._abortDrag()
@@ -1548,11 +1684,27 @@ class CaddyTool(Tool):
             self._pick_ref = False
             self._changed()
             return
+        if self._mode == "plane" or self._sk is None and self._pp is None and self._edge is None and not self._new_body:
+            self._closePlane()
         self._turnBack()
         self._sk = self._pp = self._edge = None
         self._new_body = False
         self._error = self._note = ""
         self._changed()
+
+    def _closePlane(self):
+        """The whole part again, and out of Plane mode."""
+        self._opts["section"] = False
+        self._plane = None
+        self._clearSection()
+        if self._mode == "plane":
+            self._mode = "resize"
+
+    def windowClosed(self):
+        """The way to close the cut view is in the window, so it can't stay open without it."""
+        if self._opts["section"] or self._plane is not None:
+            self._closePlane()
+            self._changed()
 
     def _applySketch(self):
         sk = self._sk
@@ -1582,13 +1734,20 @@ class CaddyTool(Tool):
             live()
             return
 
+        on = sk["on"]                               # drawn on a live volume: that one is fused with it
+        edits, what, extra = [edit], [], []
+        if on is not None:
+            edits, what, extra = self._volumeEdits([on]) + [edit], [self._fuseEntry(on)], [RemoveSceneNodeOperation(on)]
+
         def done(result):
-            self._commit(part, result[0], result[1], topo, what=[dict(params, do="sketch", text=edit.label, dims=dims)])
+            if on is not None:
+                self._select(part)
+            self._commit(part, result[0], result[1], topo, extra, what + [dict(params, do="sketch", text=edit.label, dims=dims)])
             self._turnBack()
             self._sk = None
             self._note = "%s, fused." % edit.label
             self._changed()
-        self._run(len(topo.F), lambda: edit.apply(topo), done,
+        self._run(len(topo.F), lambda: geom.boolean(topo, edits), done,
                   lambda: live("%s, so this is a live volume instead." % self._whyLive()))
 
     @staticmethod
@@ -1613,7 +1772,8 @@ class CaddyTool(Tool):
 
     def _commit(self, node, v, f, topo, extra=(), what=(), cad=None, turn=None):
         """Give a part a new mesh (world coordinates), as one undo step."""
-        if self._topo(node) is not topo:        # undone, moved or replaced while a big job ran
+        data, m = topo.source
+        if node.getMeshData() is not data or cs.matrix_of(node).tobytes() != m:        # undone, moved or replaced while a big job ran
             raise geom.GeomError("The model changed while that was being worked out, so nothing was changed.")
         old = cs.NodeState.of(node)
         on_root = node.getParent().getMeshData() is None
@@ -1653,6 +1813,7 @@ class CaddyTool(Tool):
                     Logger.log("e", "Cura Caddy: %s", repr(exc))
                     self._fail("Something went wrong; nothing was changed. See cura.log.")
             except geom.GeomError as error:
+                Logger.log("w", "Cura Caddy: not done: %s", error.args[0])
                 self._fail(error.args[0])
 
         if vendor_loader.problem() is not None:
@@ -1682,6 +1843,15 @@ class CaddyTool(Tool):
         self._job, self._job_callback = job, arrived
         job.start()
 
+    def _select(self, node):
+        """Without treating it as a click of the user's."""
+        own, self._own = self._own, True
+        try:
+            Selection.clear()
+            Selection.add(node)
+        finally:
+            self._own = own
+
     def _fuseEntry(self, volume):
         got = self._volumeFrame(volume)
         entry = {"do": "fuse", "op": "cut" if cs.is_cut(volume) else "join", "text": volume.getName()}
@@ -1700,14 +1870,8 @@ class CaddyTool(Tool):
             edits.append(geom.Edit("cut" if cs.is_cut(v) else "join", (solid.V, solid.F), v.getName()))
 
         def done(result):
-            own = self._own
-            self._own = True
-            try:
-                if Selection.getSelectedObject(0) in volumes:
-                    Selection.clear()
-                    Selection.add(part)
-            finally:
-                self._own = own
+            if Selection.getSelectedObject(0) in volumes:
+                self._select(part)
             self._commit(part, result[0], result[1], topo, [RemoveSceneNodeOperation(v) for v in volumes], what)
             self._sk = None
             self._note = "Fused %d volume%s." % (len(volumes), "" if len(volumes) == 1 else "s")
@@ -2192,7 +2356,7 @@ class CaddyTool(Tool):
                 centre = fr.o if centre is None else centre
                 lift = 0.06
                 flat = h.faceOn(fr.n)
-                drawing = flat or (self._drag is not None and self._drag["type"] in ("draw", "move"))
+                drawing = flat or (self._drag is not None and self._drag["type"] in ("draw", "move", "size"))
                 facing = fr.n
                 if sk["region"] is not None:
                     topo = sk["region"].topo
@@ -2200,6 +2364,10 @@ class CaddyTool(Tool):
                     lines += [(l + fr.n * lift, h.BLUE, True, 0.7) for l in sk["region"].loops]
                 if sk["editing"] is None:
                     canvas = fr.to3d([(-500, -500), (500, -500), (500, 500), (-500, 500)])
+                elif sk["valid"]:                   # just round the shape: Cura deselects on a click beside the part
+                    m = 5.0 * h.unitSize()
+                    (a, b), (c, d) = self._polygon(sk).pts.min(axis=0) - m, self._polygon(sk).pts.max(axis=0) + m
+                    canvas = fr.to3d([(a, b), (c, b), (c, d), (a, d)])
                 colour = h.CUT if sk["op"] == "cut" else h.JOIN
                 if sk["valid"]:
                     uv = self._polygon(sk).pts
@@ -2207,6 +2375,11 @@ class CaddyTool(Tool):
                     top = fr.to3d(uv, lift)
                     fills.append((top[self._clip(uv)], colour[:3] + (0.3,)))
                     lines.append((top, colour, True, 1.4))
+                    if self._opts["shape"] not in ("circle", "hex"):       # corners to size it by
+                        low, high, a = uv.min(axis=0), uv.max(axis=0), 1.3 * h.unitSize()
+                        for c in ((low[0], low[1]), (high[0], low[1]), (high[0], high[1]), (low[0], high[1])):
+                            box = [(c[0] + i * a, c[1] + j * a) for i, j in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+                            lines.append((fr.to3d(box, 2 * lift), colour, True, 0.8))
                     if not drawing:                 # the depth, only where it can be made out
                         tip = fr.to3d(uv, depth)
                         lines.append((tip, colour, True, 0.6))
@@ -2299,6 +2472,9 @@ class CaddyTool(Tool):
                 self.export3mf()
             elif name == "enter":
                 self._enter()
+                return
+            elif name == "extrude":
+                self.extrude()
                 return
             elif name == "view" and self._sk is not None:
                 if value == "flat":
